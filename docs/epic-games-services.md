@@ -657,7 +657,7 @@ An element is the store's own kind of offer, the type
 price among them, and has none of its own. [validated 2026-12-28] The `price` of an element takes a
 `country` of its own, and is null, with no error, for one Epic does not know. [validated 2026-12-28]
 
-No argument must be given. With none, or with `keywords` null or empty, the search finds the whole
+No argument is required. With none, or with `keywords` null or empty, the search finds the whole
 store, about 31,000 offers. [validated 2026-12-28] A search that finds nothing gives an empty `elements`
 and a `total` of 0, with no error. [validated 2026-12-28]
 
@@ -670,9 +670,9 @@ and a `total` of 0, with no error. [validated 2026-12-28]
 - **`start`** asks for the page beginning with that offer, counted from 0. A negative one counts as
   0. [validated 2026-12-28]
 - **The last page** holds fewer offers than `count`, or just as many: it is the one where `start`
-  and `count` together reach `total`. `count` in `paging` stays what was asked for. A page past the
-  last is empty, with no error. Followed 40 at a time, a search with 556 offers gave each of them
-  once. [validated 2026-12-28]
+  and `count` together reach `total`. `count` in `paging` is still that of a
+  full page. A page past the last is empty, with no error. Followed 40 at a time, a search with
+  556 offers gave each of them once. [validated 2026-12-28]
 - **Only the first 10,000** offers found can be read. A `start` for which the page would end past
   them gives the last 40 of them again, or the last `count`, with no error. `total` is still the
   whole number, and only `start` in `paging` tells, being lower than the one asked for: 9960 for a

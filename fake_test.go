@@ -185,7 +185,7 @@ func checkKind(t *testing.T, err error, want Sentinel) {
 	}
 	for _, kind := range []Sentinel{
 		ErrCodeRefused, ErrSignInAgain, ErrCorrectiveAction, ErrUnauthorized, ErrForbidden, ErrNotFound,
-		ErrPartial, ErrRateLimited, ErrUnreachable, ErrUnexpectedAnswer,
+		ErrPartial, ErrRateLimited, ErrUnreachable, ErrUnexpectedAnswer, ErrSearchLimit,
 	} {
 		if got := errors.Is(err, kind); got != (kind == want) {
 			t.Errorf("errors.Is(err, %q) = %v, want the kind to be %q; err = %v", kind, got, want, err)

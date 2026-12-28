@@ -156,9 +156,15 @@ func TestStoreSearchAsksForOnlyWhatTheCallerChose(t *testing.T) {
 const searchFailed = `{"data":{"Catalog":{"searchStore":null}},"errors":[{"message":"CatalogQuery/searchStore: timeout of 2000ms exceeded",
 	"path":["Catalog","searchStore"],"status":200}]}`
 
+// offerPartFailed ends an answer in which part of the first offer failed. It
+// has the shape the store was seen to give for offerMappings, here for a
+// field the client asks for.
+const offerPartFailed = `,"errors":[{"message":"CatalogOffer/tags: Request failed with status code 404",
+	"path":["Catalog","searchStore","elements",0,"tags"],"status":404}]}`
+
 func TestAStoreSearchPageWithErrorsIsAPartialAnswer(t *testing.T) {
 	body := searchAnswer(0, 40, 1, `{"id":"a","namespace":"ns","title":"A","tags":null}`) +
-		`,"errors":[{"message":"CatalogOffer/tags: Request failed with status code 404","path":["Catalog","searchStore","elements",0,"tags"],"status":404}]}`
+		offerPartFailed
 	c, _ := store(t, func(string, map[string]any) (int, string) { return http.StatusOK, body })
 	page, err := c.StoreSearchPage(context.Background(), SignIn{}, StoreSearchParams{Details: true}, 0)
 	checkKind(t, err, ErrPartial)
@@ -214,8 +220,7 @@ func TestStoreSearchFollowsThePagesToTheEnd(t *testing.T) {
 func TestStoreSearchGoesOnPastAPageThatCameWithErrors(t *testing.T) {
 	c, _ := store(t, func(_ string, v map[string]any) (int, string) {
 		if v["start"] == 40.0 {
-			return http.StatusOK, finds(95, v) +
-				`,"errors":[{"message":"CatalogOffer/tags: Request failed with status code 404","path":["Catalog","searchStore","elements",0,"tags"],"status":404}]}`
+			return http.StatusOK, finds(95, v) + offerPartFailed
 		}
 		return http.StatusOK, finds(95, v) + "}"
 	})
@@ -250,7 +255,7 @@ func TestStoreSearchSaysWhenEpicGivesNoMoreOfWhatItFound(t *testing.T) {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			c, _ := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(10_050, v) + "}" })
 			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Count: count})
-			checkKind(t, err, ErrUnexpectedAnswer)
+			checkKind(t, err, ErrSearchLimit)
 			if !slices.Equal(offerIDs(offers), names("offer", 10_000)) {
 				t.Errorf("got %d offers, want the 10000 Epic gives, each once", len(offers))
 			}

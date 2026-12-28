@@ -58,6 +58,10 @@ const (
 	// expected. It usually means Epic has changed, or no longer accepts the
 	// client's user-agent.
 	ErrUnexpectedAnswer Sentinel = "epicgames: Epic answered with something unexpected"
+	// ErrSearchLimit: a search of the store found more offers than Epic lets
+	// anyone read, which is the first 10,000. Those are returned with the
+	// error; a narrower search reaches the others.
+	ErrSearchLimit Sentinel = "epicgames: the search found more offers than Epic gives"
 )
 
 // Epic's error codes that the client gives a meaning.

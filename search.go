@@ -74,8 +74,8 @@ type StoreSearchParams struct {
 	EffectiveDate string
 	ReleaseDate   string
 	// PriceRange asks for the offers whose price now is in a range, such as
-	// "[0,1000]", in the smallest unit of Country's currency. Either end can
-	// be left out, and "(" or ")" leaves an end's own value out.
+	// "[0,1000]", in hundredths of Country's currency. Either end can be left
+	// out, and "(" or ")" leaves an end's own value out.
 	PriceRange string
 
 	// SortBy is what Epic orders the offers by: "relevancy", "title",
@@ -92,8 +92,8 @@ type StoreSearchPage struct {
 	Offers []StoreOffer
 	// Start is the number of the page's first offer among those found,
 	// counted from 0, and Count how many offers Epic gives a page: the last
-	// page can hold fewer. Epic's Start is lower than the one asked for when
-	// that lay past the first 10,000 offers.
+	// page can hold fewer. Start is lower than the one asked for when the page
+	// would have ended past the first 10,000 offers.
 	Start int
 	Count int
 	// Total is how many offers Epic found.
@@ -176,8 +176,9 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 // in Epic's order, beginning with offer number start, counted from 0. It
 // needs no sign-in. A search that finds nothing gives no offers and no error.
 //
-// Epic gives none but the first 10,000 offers found. Asked for a page past
-// them, it gives the last page there is, and the page's Start says so.
+// Epic gives none but the first 10,000 offers found. Asked for a page
+// that would end past them, it gives the last full page of them, which can
+// hold offers read before: the page's Start says where it begins.
 //
 // When the store sends errors beside the offers, the page is returned with an
 // error that is [ErrPartial] and holds what Epic said about each failure.
@@ -219,13 +220,14 @@ func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchPar
 // anything else to narrow the search finds the whole store.
 //
 // Epic gives none but the first 10,000 offers found. When it found more,
-// those are returned with an error that is [ErrUnexpectedAnswer].
+// those are returned with an error that is [ErrSearchLimit].
 //
 // The store can send a page with errors beside it. The reading goes on past
 // such a page, and the error is [ErrPartial] and holds what Epic said about
 // each failure. When a page fails whole, the offers of the pages before it
 // are returned with the error, which is not [ErrPartial].
 func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams) ([]StoreOffer, error) {
+	// The cursor is only what follow tells the pages apart by.
 	start := 0
 	return follow(ServiceStore, storeSearch, func(string) ([]StoreOffer, string, error) {
 		page, err := c.StoreSearchPage(ctx, s, p, start)
@@ -236,8 +238,7 @@ func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams)
 		// before the offer asked for has been read already.
 		read := max(0, start-page.Start)
 		if read > 0 && read >= len(page.Offers) {
-			return nil, "", unexpectedAnswer(ServiceStore, storeSearch,
-				fmt.Errorf("the answer gives none past the first %d of the %d offers found", start, page.Total))
+			return nil, "", fmt.Errorf("%w: the first %d of %d", ErrSearchLimit, start, page.Total)
 		}
 		start = page.Start + page.Count
 		next := ""

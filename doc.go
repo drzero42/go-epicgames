@@ -44,8 +44,8 @@
 // out is a [*RateLimitError]. All can be tested with [errors.Is] against the
 // Err constants of this package: [ErrSignInAgain], [ErrCodeRefused],
 // [ErrCorrectiveAction], [ErrUnauthorized], [ErrForbidden], [ErrNotFound],
-// [ErrPartial], [ErrRateLimited], [ErrUnreachable] and
-// [ErrUnexpectedAnswer].
+// [ErrPartial], [ErrRateLimited], [ErrUnreachable], [ErrUnexpectedAnswer] and
+// [ErrSearchLimit].
 //
 // [ErrPartial] says that the call ran to its end and returned everything Epic
 // would give, but that Epic failed for the rest. The GraphQL field of the

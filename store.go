@@ -39,7 +39,8 @@ type StoreOffer struct {
 
 	// Price is what the offer costs in the country asked for. It is nil
 	// when no country was given, and when Epic gives no price for it: a
-	// country it does not know gets none, and no error.
+	// country it does not know gets none, and no error, but a search with such
+	// a country fails.
 	Price *StorePrice `json:"price,omitempty"`
 }
 
