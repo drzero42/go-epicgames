@@ -298,6 +298,7 @@ func TestWrongArguments(t *testing.T) {
 		{"prices", "ns/offer"},
 		{"prices", "-country", "DK", "not-an-offer"},
 		{"search"},
+		{"search", "-max", "0", "game"},
 		{"achievements"},
 		{"achievements", "-all", "ns1"},
 	} {

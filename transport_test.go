@@ -464,7 +464,7 @@ func TestACallThatNeedsNoSignInIsSentWithoutOne(t *testing.T) {
 			return err
 		}},
 		{"StoreSearch", search, func(c *Client) error {
-			_, err := c.StoreSearch(ctx, none, StoreSearchParams{Keywords: "hades"})
+			_, err := c.StoreSearch(ctx, none, StoreSearchParams{Keywords: "hades"}, 40)
 			return err
 		}},
 		{"ProfileAchievementTotals", profile, func(c *Client) error {

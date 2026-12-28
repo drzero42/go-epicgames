@@ -77,7 +77,7 @@ func commands() []command {
 		{"offers", "[-country C] [-locale L] NAMESPACE", "what the store sells in a namespace", offers},
 		{"prices", "-country C NAMESPACE/OFFER...", "what offers cost now", prices},
 		{"store-offers", "[-country C] NAMESPACE/OFFER...", "offers as the store gives them", storeOffers},
-		{"search", "[-country C] [-locale L] [-details] [-count N] [-start N] [FILTER...] [KEYWORD...]", "search the store; -h lists the filters", search},
+		{"search", "[-country C] [-locale L] [-details] [-max N] [-count N] [-start N] [FILTER...] [KEYWORD...]", "search the store; -h lists the filters", search},
 		{"achievements", "[-locale L] [-totals] [-all | NAMESPACE...]", "games' achievements", achievements},
 		{"progress", "[-totals] [-all | NAMESPACE...]", "the player's progress in games' achievements", progress},
 		{"profile", "ACCOUNT", "a player's store profile", profile},
@@ -490,6 +490,7 @@ func search(ctx context.Context, a *app, c *epicgames.Client, args []string) err
 	fs.StringVar(&p.Locale, "locale", "", "the language of the texts, such as en")
 	fs.BoolVar(&p.Details, "details", false, "give every field of each offer")
 	fs.IntVar(&p.Count, "count", 0, "how many offers a page asks for")
+	most := fs.Int("max", 200, "read this many offers at most; every 40 cost a request")
 	start := fs.Int("start", -1, "read one page only, beginning with this offer, counted from 0")
 	fs.StringVar(&p.Namespace, "namespace", "", "only a namespace's offers")
 	fs.StringVar(&p.ItemNamespace, "item-namespace", "", "only offers that grant an item of this namespace")
@@ -511,7 +512,7 @@ func search(ctx context.Context, a *app, c *epicgames.Client, args []string) err
 		return err
 	}
 	p.Keywords = strings.Join(fs.Args(), " ")
-	if p.Keywords == "" && fs.NFlag() == 0 {
+	if p.Keywords == "" && fs.NFlag() == 0 || *most <= 0 {
 		return errUsage
 	}
 	s, err := a.signIn(ctx, c)
@@ -522,7 +523,7 @@ func search(ctx context.Context, a *app, c *epicgames.Client, args []string) err
 		page, err := c.StoreSearchPage(ctx, s, p, *start)
 		return a.printWith(page, len(page.Offers), err)
 	}
-	offers, err := c.StoreSearch(ctx, s, p)
+	offers, err := c.StoreSearch(ctx, s, p, *most)
 	if offers == nil {
 		offers = []epicgames.StoreOffer{} // A search that finds nothing prints an empty list.
 	}

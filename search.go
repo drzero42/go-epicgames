@@ -213,23 +213,37 @@ func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchPar
 	return page, nil
 }
 
-// StoreSearch searches the store and reads every offer found, page by page,
-// in Epic's order. It needs no sign-in. A search that finds nothing gives no
-// offers and no error. How many offers there are to read is in the Total of a
-// [Client.StoreSearchPage], and StoreSearchParams without Keywords or
-// anything else to narrow the search finds the whole store.
+// StoreSearch searches the store and reads the offers found, page by page, in
+// Epic's order, until it has them all or has most of them. It needs no
+// sign-in. A search that finds nothing gives no offers and no error.
 //
-// Epic gives none but the first 10,000 offers found. When it found more,
-// those are returned with an error that is [ErrSearchLimit].
+// Every 40 offers cost a request, and a search with little to narrow it finds
+// thousands: most is there so that the caller says how far to go. It must be
+// above zero, or the call fails without asking Epic. When as many offers as
+// most come back, Epic may have found more: the Total of a
+// [Client.StoreSearchPage] says how many.
+//
+// Epic gives none but the first 10,000 offers found. When it found more and
+// most asks for them, those are returned with an error that is
+// [ErrSearchLimit].
 //
 // The store can send a page with errors beside it. The reading goes on past
 // such a page, and the error is [ErrPartial] and holds what Epic said about
 // each failure. When a page fails whole, the offers of the pages before it
 // are returned with the error, which is not [ErrPartial].
-func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams) ([]StoreOffer, error) {
+func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams, most int) ([]StoreOffer, error) {
+	if most <= 0 {
+		return nil, fmt.Errorf("epicgames: %s: the most offers to read must be above zero, not %d", storeSearch, most)
+	}
 	// The cursor is only what follow tells the pages apart by.
 	start := 0
+	perPage := p.Count
 	return follow(ServiceStore, storeSearch, func(string) ([]StoreOffer, string, error) {
+		// The last page asks for no more offers than are still wanted.
+		p.Count = most - start
+		if perPage != 0 {
+			p.Count = min(perPage, p.Count)
+		}
 		page, err := c.StoreSearchPage(ctx, s, p, start)
 		if err != nil && len(page.Offers) == 0 {
 			return nil, "", err
@@ -242,7 +256,7 @@ func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams)
 		}
 		start = page.Start + page.Count
 		next := ""
-		if start < page.Total {
+		if start < min(page.Total, most) {
 			next = strconv.Itoa(start)
 		}
 		return page.Offers[read:], next, err

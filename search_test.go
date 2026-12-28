@@ -198,7 +198,7 @@ func TestStoreSearchFollowsThePagesToTheEnd(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, f := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(tt.found, v) + "}" })
-			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Keywords: "k", Count: tt.count})
+			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Keywords: "k", Count: tt.count}, 20_000)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +224,7 @@ func TestStoreSearchGoesOnPastAPageThatCameWithErrors(t *testing.T) {
 		}
 		return http.StatusOK, finds(95, v) + "}"
 	})
-	offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Details: true})
+	offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Details: true}, 20_000)
 	checkKind(t, err, ErrPartial)
 	if len(offers) != 95 {
 		t.Errorf("got %d offers, want all 95", len(offers))
@@ -238,7 +238,7 @@ func TestAStoreSearchCutShortKeepsThePagesBefore(t *testing.T) {
 		}
 		return http.StatusOK, finds(95, v) + "}"
 	})
-	offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{})
+	offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{}, 20_000)
 	checkKind(t, err, "")
 	if len(offers) != 40 {
 		t.Errorf("got %d offers, want the 40 of the page before the failure", len(offers))
@@ -254,7 +254,7 @@ func TestStoreSearchSaysWhenEpicGivesNoMoreOfWhatItFound(t *testing.T) {
 	for _, count := range []int{40, 39} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			c, _ := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(10_050, v) + "}" })
-			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Count: count})
+			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Count: count}, 20_000)
 			checkKind(t, err, ErrSearchLimit)
 			if !slices.Equal(offerIDs(offers), names("offer", 10_000)) {
 				t.Errorf("got %d offers, want the 10000 Epic gives, each once", len(offers))
@@ -262,7 +262,51 @@ func TestStoreSearchSaysWhenEpicGivesNoMoreOfWhatItFound(t *testing.T) {
 		})
 	}
 	c, _ := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(10_000, v) + "}" })
-	if offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{}); err != nil || len(offers) != 10_000 {
+	if offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{}, 20_000); err != nil || len(offers) != 10_000 {
 		t.Errorf("got %d offers and %v, want 10000 and no error", len(offers), err)
+	}
+}
+
+func TestStoreSearchReadsNoMoreOffersThanTheCallerAllows(t *testing.T) {
+	tests := map[string]struct {
+		count, most int
+		counts      []any
+	}{
+		"less than a page":          {most: 3, counts: []any{3.0}},
+		"part of a later page":      {most: 50, counts: []any{50.0, 10.0}},
+		"whole pages":               {count: 5, most: 10, counts: []any{5.0, 5.0}},
+		"pages of the caller's own": {count: 5, most: 7, counts: []any{5.0, 2.0}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, f := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(95, v) + "}" })
+			offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Count: tt.count}, tt.most)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(offerIDs(offers), names("offer", tt.most)) {
+				t.Errorf("got the offers %v, want the first %d", offerIDs(offers), tt.most)
+			}
+			var counts []any
+			for _, r := range f.seen() {
+				_, v := r.graphql(t)
+				counts = append(counts, v["count"])
+			}
+			if !slices.Equal(counts, tt.counts) {
+				t.Errorf("the pages asked for %v offers, want %v", counts, tt.counts)
+			}
+		})
+	}
+}
+
+func TestStoreSearchWithoutAMaximumAsksEpicNothing(t *testing.T) {
+	c, f := store(t, func(_ string, v map[string]any) (int, string) { return http.StatusOK, finds(95, v) + "}" })
+	for _, most := range []int{0, -1} {
+		if offers, err := c.StoreSearch(context.Background(), SignIn{}, StoreSearchParams{Keywords: "k"}, most); err == nil || len(offers) != 0 {
+			t.Errorf("a maximum of %d gave %d offers and %v, want an error", most, len(offers), err)
+		}
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
 	}
 }
