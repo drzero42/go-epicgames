@@ -1,0 +1,235 @@
+package epicgames
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Sentinel is the type of this package's Err constants. Being constants,
+// they cannot be reassigned. Test for one with [errors.Is].
+type Sentinel string
+
+// Error returns the sentinel's text.
+func (s Sentinel) Error() string { return string(s) }
+
+// What can go wrong, as a caller needs to tell it apart.
+const (
+	// ErrCodeRefused: Epic does not know the authorization code. It was
+	// mistyped, has expired or has been used before: Epic answers the same
+	// for all three. The player gets a new code.
+	ErrCodeRefused Sentinel = "epicgames: Epic refused the authorization code"
+	// ErrSignInAgain: the refresh token no longer works, so the stored
+	// sign-in is dead and the player must sign in again.
+	ErrSignInAgain Sentinel = "epicgames: the sign-in no longer works, the player must sign in again"
+	// ErrCorrectiveAction: Epic wants the player to do something on its own
+	// site first, such as accept a new EULA or privacy policy. The sign-in is
+	// not dead; it is refused until they have.
+	ErrCorrectiveAction Sentinel = "epicgames: Epic wants the player to accept something on its site first"
+	// ErrUnauthorized: Epic answered 401. The access token is missing or no
+	// longer accepted; renewing the sign-in is the thing to try.
+	ErrUnauthorized Sentinel = "epicgames: Epic did not accept the access token"
+	// ErrForbidden: the sign-in is good but may not read what was asked for,
+	// such as another account's entitlements.
+	ErrForbidden Sentinel = "epicgames: the sign-in may not read this"
+	// ErrNotFound: Epic says what was asked for does not exist.
+	ErrNotFound Sentinel = "epicgames: Epic has no such thing"
+	// ErrRateLimited: Epic limited the requests, and waiting as long as the
+	// client was allowed to did not help.
+	ErrRateLimited Sentinel = "epicgames: rate limited by Epic"
+	// ErrUnreachable: the request got no answer from Epic.
+	ErrUnreachable Sentinel = "epicgames: Epic could not be reached"
+	// ErrUnexpectedAnswer: Epic answered with something the client does not
+	// understand: a page that is not JSON, or JSON of another shape than
+	// expected. It usually means Epic has changed, or no longer accepts the
+	// client's user-agent.
+	ErrUnexpectedAnswer Sentinel = "epicgames: Epic answered with something unexpected"
+)
+
+// Epic's error codes that the client gives a meaning.
+const (
+	codeAuthorizationCodeNotFound = "errors.com.epicgames.account.oauth.authorization_code_not_found"
+	codeInvalidRefreshToken       = "errors.com.epicgames.account.auth_token.invalid_refresh_token" //nolint:gosec // An error code, not a credential.
+	codeCorrectiveActionRequired  = "errors.com.epicgames.oauth.corrective_action_required"
+	codeThrottled                 = "errors.com.epicgames.common.throttled"
+)
+
+// Error is a failure Epic answered with. It says which service answered
+// what, so "Epic changed" can be told from "the player must sign in again".
+type Error struct {
+	// Service is the service that answered and Call what it was asked for,
+	// in words. Neither holds a token or an account id.
+	Service Service
+	Call    string
+	// Status is the HTTP status of the answer.
+	Status int
+
+	// Code, NumericCode, Message and MessageVars are Epic's error document:
+	// errorCode, numericErrorCode, errorMessage and messageVars. They are
+	// empty when the answer was not one.
+	Code        string
+	NumericCode int
+	Message     string
+	MessageVars []string
+
+	// GraphQL holds the errors of an answer from the store's GraphQL
+	// service.
+	GraphQL []GraphQLError
+
+	// ContentType and Body describe an answer that was neither of the two:
+	// Body is the start of what Epic sent.
+	ContentType string
+	Body        string
+
+	// Err is why the answer could not be read, when that is what failed.
+	Err error
+}
+
+// GraphQLError is one entry of the errors list in an answer from the store's
+// GraphQL service.
+type GraphQLError struct {
+	Message         string            `json:"message"`
+	Status          int               `json:"status"`
+	Path            []any             `json:"path"`
+	CorrelationID   string            `json:"correlationId"`
+	ServiceResponse string            `json:"serviceResponse"`
+	Locations       []GraphQLLocation `json:"locations"`
+}
+
+// GraphQLLocation is a place in the query a [GraphQLError] points at.
+type GraphQLLocation struct {
+	Line   int `json:"line"`
+	Column int `json:"column"`
+}
+
+// maxMessage is how much of a GraphQL error's message Error prints. The
+// whole message is in the GraphQL field.
+const maxMessage = 200
+
+func (e *Error) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "epicgames: %s: the %s service answered %d", e.Call, e.Service, e.Status)
+	switch {
+	case e.Code != "":
+		fmt.Fprintf(&b, " %s", e.Code)
+		if e.NumericCode != 0 {
+			fmt.Fprintf(&b, " (%d)", e.NumericCode)
+		}
+		if e.Message != "" {
+			fmt.Fprintf(&b, ": %s", e.Message)
+		}
+	case len(e.GraphQL) > 0:
+		// Epic's messages can run to many thousands of characters.
+		msg := e.GraphQL[0].Message
+		if len(msg) > maxMessage {
+			msg = msg[:maxMessage] + "…"
+		}
+		fmt.Fprintf(&b, ": %s", msg)
+		if e.GraphQL[0].Status != 0 {
+			fmt.Fprintf(&b, " (status %d)", e.GraphQL[0].Status)
+		}
+		if n := len(e.GraphQL) - 1; n > 0 {
+			fmt.Fprintf(&b, " and %d more", n)
+		}
+	case e.Err != nil:
+		fmt.Fprintf(&b, ", which could not be read: %v", e.Err)
+	default:
+		fmt.Fprintf(&b, " with %q, not an Epic error", e.ContentType)
+	}
+	return b.String()
+}
+
+// Unwrap returns why the answer could not be read, if that is what failed.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Is reports whether the error is of the kind target names, so that
+// errors.Is(err, ErrSignInAgain) and the like work.
+func (e *Error) Is(target error) bool {
+	s, ok := target.(Sentinel)
+	if !ok {
+		return false
+	}
+	switch s {
+	case ErrCodeRefused:
+		return e.Code == codeAuthorizationCodeNotFound
+	case ErrSignInAgain:
+		return e.Code == codeInvalidRefreshToken
+	case ErrCorrectiveAction:
+		return e.Code == codeCorrectiveActionRequired
+	case ErrUnauthorized:
+		return e.Status == http.StatusUnauthorized
+	case ErrForbidden:
+		return e.Status == http.StatusForbidden && e.Code != ""
+	case ErrNotFound:
+		if e.Status == http.StatusNotFound {
+			return true
+		}
+		for _, g := range e.GraphQL {
+			if g.Status == http.StatusNotFound {
+				return true
+			}
+		}
+		return false
+	case ErrUnexpectedAnswer:
+		// A bare 429 is a rate limit, which is nothing unexpected.
+		return e.Code == "" && len(e.GraphQL) == 0 && e.Status != http.StatusTooManyRequests
+	}
+	return false
+}
+
+// UnreachableError is a request that got no answer: the name did not
+// resolve, the connection failed, or it timed out. A context that was
+// cancelled or ran out is not one: that error is returned as it is.
+type UnreachableError struct {
+	Service Service
+	Call    string
+	Err     error
+}
+
+func (e *UnreachableError) Error() string {
+	return fmt.Sprintf("epicgames: %s: the %s service could not be reached: %v", e.Call, e.Service, e.Err)
+}
+
+// Unwrap returns the transport's error.
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// Is reports whether target is [ErrUnreachable].
+func (e *UnreachableError) Is(target error) bool { return target == ErrUnreachable }
+
+// RateLimitError is a rate limit the client could not wait out, within the
+// patience it was given or before the context ended.
+type RateLimitError struct {
+	Service Service
+	Call    string
+	// Waited is how long the client waited before giving up.
+	Waited time.Duration
+	// RetryAfter is how long Epic said to wait, when it said: zero
+	// otherwise.
+	RetryAfter time.Duration
+	// Answer is the answer that carried the limit.
+	Answer *Error
+	// Cause is the context's error, when the context ended the waiting.
+	Cause error
+}
+
+func (e *RateLimitError) Error() string {
+	s := fmt.Sprintf("epicgames: %s: rate limited by the %s service (status %d), gave up after waiting %s",
+		e.Call, e.Service, e.Answer.Status, e.Waited.Round(time.Second))
+	if e.RetryAfter > 0 {
+		s += fmt.Sprintf("; Epic said to wait %s", e.RetryAfter.Round(time.Second))
+	}
+	return s
+}
+
+// Unwrap returns the answer that carried the limit and, when the context
+// ended the waiting, the context's error.
+func (e *RateLimitError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{e.Answer, e.Cause}
+	}
+	return []error{e.Answer}
+}
+
+// Is reports whether target is [ErrRateLimited].
+func (e *RateLimitError) Is(target error) bool { return target == ErrRateLimited }

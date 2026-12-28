@@ -1,0 +1,434 @@
+package epicgames
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// StoreOffer is an offer as the store's GraphQL service gives it: the same
+// thing an [Offer] is, with fewer fields and with what it costs now. Which
+// fields are filled depends on the call. A string Epic gives as null is
+// empty here.
+type StoreOffer struct {
+	ID              string  `json:"id"`
+	Namespace       string  `json:"namespace"`
+	Title           string  `json:"title"`
+	Description     string  `json:"description"`
+	LongDescription string  `json:"longDescription"`
+	OfferType       string  `json:"offerType"`
+	Status          string  `json:"status"`
+	ProductSlug     string  `json:"productSlug"`
+	URLSlug         string  `json:"urlSlug"`
+	URL             string  `json:"url"`
+	Developer       string  `json:"developer"`
+	Seller          *Seller `json:"seller"`
+
+	EffectiveDate        *time.Time `json:"effectiveDate"`
+	ExpiryDate           *time.Time `json:"expiryDate"`
+	ReleaseDate          *time.Time `json:"releaseDate"`
+	IsCodeRedemptionOnly bool       `json:"isCodeRedemptionOnly"`
+
+	KeyImages        []StoreKeyImage  `json:"keyImages"`
+	Items            []StoreOfferItem `json:"items"`
+	Categories       []Category       `json:"categories"`
+	Tags             []StoreTag       `json:"tags"`
+	CustomAttributes []StoreAttribute `json:"customAttributes"`
+
+	// Price is what the offer costs in the country asked for. It is nil
+	// when no country was given.
+	Price *StorePrice `json:"price,omitempty"`
+}
+
+// StoreKeyImage is one picture of a [StoreOffer].
+type StoreKeyImage struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// StoreOfferItem names a catalog item a [StoreOffer] grants.
+type StoreOfferItem struct {
+	ID        string `json:"id"`
+	Namespace string `json:"namespace"`
+}
+
+// StoreTag is one of the store's tags on a [StoreOffer].
+type StoreTag struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// StoreAttribute is one free-form detail, as the store gives them: a list
+// of keys and values, where the catalog service gives an object.
+type StoreAttribute struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	// Type is given for a catalog item's attributes, not an offer's.
+	Type string `json:"type,omitempty"`
+}
+
+// StorePrice is what a [StoreOffer] costs in one country.
+type StorePrice struct {
+	TotalPrice TotalPrice `json:"totalPrice"`
+}
+
+// TotalPrice holds an offer's prices as whole numbers of the currency's
+// smallest unit: 5900 for 59.00.
+type TotalPrice struct {
+	// OriginalPrice is the regular price in the country's currency.
+	OriginalPrice int64 `json:"originalPrice"`
+	// DiscountPrice is what the offer costs now. It equals OriginalPrice
+	// when the offer is not on sale.
+	DiscountPrice int64 `json:"discountPrice"`
+	// Discount is the difference between the two.
+	Discount     int64  `json:"discount"`
+	CurrencyCode string `json:"currencyCode"`
+}
+
+// OfferRef names an offer: its namespace and its id, as the offers list
+// gives them.
+type OfferRef struct {
+	Namespace string
+	ID        string
+}
+
+const (
+	storePriceSelection = "price(country: $c) { totalPrice { originalPrice discountPrice discount currencyCode } }"
+	storeOfferSelection = "id namespace title description longDescription offerType status " +
+		"productSlug urlSlug url developer seller { id name } " +
+		"effectiveDate expiryDate releaseDate isCodeRedemptionOnly " +
+		"keyImages { type url } items { id namespace } categories { path } tags { id name } " +
+		"customAttributes { key value }"
+)
+
+// StorePrices reads what offers cost now in one country, such as "DK" or
+// "US": this is where a sale shows. Each offer comes with its ID, its
+// Namespace and its Price, and nothing else. It needs no sign-in.
+//
+// The answer has an entry for each offer asked for, in the order asked; an
+// entry is nil where Epic has no such offer. Some fifty offers go in a
+// request; when a request fails, the entries of the requests before it are
+// returned with the error.
+func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) ([]*StoreOffer, error) {
+	return c.storeOffers(ctx, s, "store prices", country, offers, "id namespace "+storePriceSelection)
+}
+
+// StoreOffers reads offers from the store with the fields a [StoreOffer]
+// has, and with the price in the country given, or without a price when
+// country is empty. It needs no sign-in.
+//
+// The answer is as [Client.StorePrices] gives it.
+func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) ([]*StoreOffer, error) {
+	selection := storeOfferSelection
+	if country != "" {
+		selection += " " + storePriceSelection
+	}
+	return c.storeOffers(ctx, s, "store offers", country, offers, selection)
+}
+
+func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string, refs []OfferRef, selection string) ([]*StoreOffer, error) {
+	q := aliased{
+		top: "Catalog", field: "catalogOffer",
+		decl:      func(i int) string { return fmt.Sprintf("$ns%d: String!, $id%d: String!", i, i) },
+		args:      func(i int) string { return fmt.Sprintf("namespace: $ns%d, id: $id%d", i, i) },
+		selection: selection,
+	}
+	if country != "" {
+		q.shared = "$c: String!"
+	}
+	perRequest := q.fit()
+	offers := make([]*StoreOffer, 0, len(refs))
+	for len(refs) > 0 {
+		batch := refs[:min(len(refs), perRequest)]
+		refs = refs[len(batch):]
+
+		variables := map[string]any{}
+		if country != "" {
+			variables["c"] = country
+		}
+		for i, ref := range batch {
+			variables[fmt.Sprintf("ns%d", i)] = ref.Namespace
+			variables[fmt.Sprintf("id%d", i)] = ref.ID
+		}
+		var data struct {
+			Catalog map[string]*StoreOffer `json:"Catalog"`
+		}
+		// An offer Epic does not have is null in the answer, with an error
+		// beside it that says so: that is an answer, not a failure.
+		if err := c.graphql(ctx, s, name, q.query(len(batch)), variables, &data); err != nil && !onlyMissing(err) {
+			return offers, err
+		}
+		for i := range batch {
+			offers = append(offers, data.Catalog[alias(i)])
+		}
+	}
+	return offers, nil
+}
+
+// WishlistItem is one offer the player has put on the wishlist.
+type WishlistItem struct {
+	// ID is the wishlist entry's own id; OfferID and Namespace name the
+	// offer.
+	ID        string    `json:"id"`
+	OfferID   string    `json:"offerId"`
+	Namespace string    `json:"namespace"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
+	// Order and IsFirstTime have only been seen null, so they are kept as
+	// Epic sends them.
+	Order       json.RawMessage `json:"order"`
+	IsFirstTime json.RawMessage `json:"isFirstTime"`
+	Offer       *StoreOffer     `json:"offer"`
+}
+
+// Wishlist reads the signed-in player's wishlist, each entry with its offer
+// and, when country is not empty, what the offer costs there now. An
+// account with nothing on its wishlist gets an empty list.
+func (c *Client) Wishlist(ctx context.Context, s SignIn, country string) ([]WishlistItem, error) {
+	decl, selection := "", storeOfferSelection
+	variables := map[string]any{}
+	if country != "" {
+		decl = "($c: String!) "
+		selection += " " + storePriceSelection
+		variables["c"] = country
+	}
+	query := "query " + decl + "{ Wishlist { wishlistItems { elements { " +
+		"id offerId namespace created updated order isFirstTime offer { " + selection + " } } } } }"
+	var data struct {
+		Wishlist struct {
+			WishlistItems struct {
+				Elements []WishlistItem `json:"elements"`
+			} `json:"wishlistItems"`
+		} `json:"Wishlist"`
+	}
+	if err := c.graphql(ctx, s, "wishlist", query, variables, &data); err != nil {
+		return nil, err
+	}
+	return data.Wishlist.WishlistItems.Elements, nil
+}
+
+// StoreLibraryRecord is one record of the account's library as the store's
+// GraphQL service gives it: the library service's record, without Country
+// and Platform, and with the thing's catalog item and the game's
+// achievement totals when they were asked for.
+type StoreLibraryRecord struct {
+	Namespace       string    `json:"namespace"`
+	CatalogItemID   string    `json:"catalogItemId"`
+	AppName         string    `json:"appName"`
+	ProductID       string    `json:"productId"`
+	SandboxName     string    `json:"sandboxName"`
+	SandboxType     string    `json:"sandboxType"`
+	RecordType      string    `json:"recordType"`
+	AcquisitionDate time.Time `json:"acquisitionDate"`
+	// AvailableDate is null on most records, and then the zero time.
+	AvailableDate StoreTime           `json:"availableDate"`
+	Dependencies  []LibraryDependency `json:"dependencies"`
+
+	// CatalogItem is nil unless asked for.
+	CatalogItem *StoreCatalogItem `json:"catalogItem,omitempty"`
+	// Achievements is the game's totals, without the achievements
+	// themselves. It is nil unless asked for, and for a game without
+	// achievements.
+	Achievements *GameAchievements `json:"achievements,omitempty"`
+}
+
+// StoreCatalogItem is a catalog item as the store's GraphQL service gives
+// it with a library record. A string Epic gives as null is empty here.
+type StoreCatalogItem struct {
+	ID               string    `json:"id"`
+	Namespace        string    `json:"namespace"`
+	Title            string    `json:"title"`
+	Description      string    `json:"description"`
+	LongDescription  string    `json:"longDescription"`
+	Developer        string    `json:"developer"`
+	ItemType         string    `json:"itemType"`
+	Status           string    `json:"status"`
+	EntitlementName  string    `json:"entitlementName"`
+	EntitlementType  string    `json:"entitlementType"`
+	CreationDate     StoreTime `json:"creationDate"`
+	LastModifiedDate StoreTime `json:"lastModifiedDate"`
+	EULAIDs          []string  `json:"eulaIds"`
+	TechnicalDetails string    `json:"technicalDetails"`
+
+	Categories       []Category         `json:"categories"`
+	KeyImages        []StoreItemImage   `json:"keyImages"`
+	ReleaseInfo      []StoreReleaseInfo `json:"releaseInfo"`
+	CustomAttributes []StoreAttribute   `json:"customAttributes"`
+
+	// MainGameItem is the game a DLC belongs to, and DLCItemList a game's
+	// other items. Both come with the ID only.
+	MainGameItem *StoreItemRef  `json:"mainGameItem"`
+	DLCItemList  []StoreItemRef `json:"dlcItemList"`
+	// Offers is almost always empty: it does not lead from a thing to what
+	// the store sells it as.
+	Offers []StoreOfferItem `json:"offers"`
+}
+
+// StoreReleaseInfo is one release of a [StoreCatalogItem].
+type StoreReleaseInfo struct {
+	AppID    string   `json:"appId"`
+	Platform []string `json:"platform"`
+	// DateAdded is null on some releases, and then the zero time.
+	DateAdded StoreTime `json:"dateAdded"`
+}
+
+// StoreItemImage is one picture of a [StoreCatalogItem].
+type StoreItemImage struct {
+	Type         string    `json:"type"`
+	URL          string    `json:"url"`
+	Alt          string    `json:"alt"`
+	Width        int       `json:"width"`
+	Height       int       `json:"height"`
+	Size         int64     `json:"size"`
+	MD5          string    `json:"md5"`
+	UploadedDate StoreTime `json:"uploadedDate"`
+}
+
+// StoreTime is a time as the store gives it with a catalog item: where the
+// other services write a time out, the store sends a string holding the
+// milliseconds since 1970. Both are read. A null is the zero time.
+type StoreTime struct {
+	time.Time
+}
+
+// UnmarshalJSON reads a time in either form.
+func (t *StoreTime) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		t.Time = time.Time{}
+		return nil
+	}
+	text := string(b)
+	if len(b) > 0 && b[0] == '"' {
+		if err := json.Unmarshal(b, &text); err != nil {
+			return err
+		}
+	}
+	if ms, err := strconv.ParseInt(text, 10, 64); err == nil {
+		t.Time = time.UnixMilli(ms).UTC()
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return err
+	}
+	t.Time = parsed
+	return nil
+}
+
+// StoreItemRef names a catalog item by its id.
+type StoreItemRef struct {
+	ID string `json:"id"`
+}
+
+// StoreLibraryParams says what the store's library list is asked for. The
+// zero value asks for every record, bare.
+type StoreLibraryParams struct {
+	// IncludeNamespaces asks for these namespaces' records only.
+	IncludeNamespaces []string
+	// CatalogItem asks for each record's catalog item.
+	CatalogItem bool
+	// Achievements asks for each record's achievement totals.
+	Achievements bool
+}
+
+// StoreLibraryPage is one page of the store's library list.
+type StoreLibraryPage struct {
+	Records []StoreLibraryRecord
+	// NextCursor asks for the page after this one. It is empty on the last.
+	NextCursor string
+	StateToken string
+}
+
+const storeCatalogItemSelection = "id namespace title description longDescription developer itemType status " +
+	"entitlementName entitlementType creationDate lastModifiedDate eulaIds technicalDetails " +
+	"categories { path } keyImages { type url alt width height size md5 uploadedDate } " +
+	"releaseInfo { appId platform dateAdded } customAttributes { key value type } " +
+	"mainGameItem { id } dlcItemList { id } offers { id namespace }"
+
+// StoreLibraryPage reads one page of the account's library from the store:
+// the first when cursor is empty, otherwise the one the cursor of the page
+// before leads to.
+//
+// The store can answer with a page and errors both, when it failed to get
+// some records' catalog items: the page is then returned with the error,
+// and those records have no CatalogItem.
+func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, error) {
+	selection := "namespace catalogItemId appName productId sandboxName sandboxType recordType " +
+		"acquisitionDate availableDate dependencies { namespace catalogItemId }"
+	if p.CatalogItem {
+		selection += " catalogItem { " + storeCatalogItemSelection + " }"
+	}
+	if p.Achievements {
+		selection += " achievements { " + gameTotalsSelection + " }"
+	}
+	args := "cursor: $cursor"
+	if len(p.IncludeNamespaces) > 0 {
+		// The type of params has no name the service tells, so the
+		// namespaces go into the query as JSON strings, which are GraphQL
+		// strings too.
+		list, err := json.Marshal(p.IncludeNamespaces)
+		if err != nil {
+			return StoreLibraryPage{}, fmt.Errorf("epicgames: store library: %w", err)
+		}
+		args += ", params: { includeNs: " + string(list) + " }"
+	}
+	query := "query ($cursor: String) { Library { libraryItems(" + args + ") { records { " + selection +
+		" } responseMetadata { nextCursor stateToken } } } }"
+	variables := map[string]any{}
+	if cursor != "" {
+		variables["cursor"] = cursor
+	}
+
+	var data struct {
+		Library struct {
+			LibraryItems struct {
+				Records []struct {
+					StoreLibraryRecord
+					Achievements *wireGameAchievements `json:"achievements"`
+				} `json:"records"`
+				ResponseMetadata struct {
+					NextCursor string `json:"nextCursor"`
+					StateToken string `json:"stateToken"`
+				} `json:"responseMetadata"`
+			} `json:"libraryItems"`
+		} `json:"Library"`
+	}
+	err := c.graphql(ctx, s, "store library", query, variables, &data)
+	items := data.Library.LibraryItems
+	page := StoreLibraryPage{
+		Records:    make([]StoreLibraryRecord, len(items.Records)),
+		NextCursor: items.ResponseMetadata.NextCursor,
+		StateToken: items.ResponseMetadata.StateToken,
+	}
+	for i, rec := range items.Records {
+		page.Records[i] = rec.StoreLibraryRecord
+		page.Records[i].Achievements = rec.Achievements.game()
+	}
+	return page, err
+}
+
+// StoreLibrary reads the account's whole library from the store, page by
+// page. With the catalog item and the achievement totals asked for, one
+// pass gives each thing's title, kind and platforms and whether it has
+// achievements, in a handful of requests where [Client.CatalogItems] needs
+// one per namespace.
+//
+// When a page fails, the records fetched so far are returned with the
+// error, those of the failed page included if Epic sent any.
+func (c *Client) StoreLibrary(ctx context.Context, s SignIn, p StoreLibraryParams) ([]StoreLibraryRecord, error) {
+	var all []StoreLibraryRecord
+	cursor := ""
+	for {
+		page, err := c.StoreLibraryPage(ctx, s, p, cursor)
+		all = append(all, page.Records...)
+		if err != nil {
+			return all, err
+		}
+		if page.NextCursor == "" {
+			return all, nil
+		}
+		cursor = page.NextCursor
+	}
+}

@@ -9,13 +9,62 @@ services it talks to are not a public API: Epic can change them without notice.
 
 ## Status
 
-Early. There is no client yet. The work goes in this order:
-
-1. [docs/epic-games-services.md](docs/epic-games-services.md) describes how the services work.
-2. A prototype checks every statement in it against Epic.
-3. The client is written from the checked description.
+Early, and usable. [docs/epic-games-services.md](docs/epic-games-services.md) describes how the
+services work, each statement checked against Epic, and the client is written from it.
 
 Until a `v1`, any release may change the interface.
+
+## Use
+
+```go
+c, err := epicgames.New(httpClient)
+
+// Once: the player opens c.AuthorizationCodeURL() in a browser and gives you the code.
+signIn, err := c.SignIn(ctx, code)
+// Store signIn. It is a secret.
+
+// Each sync: renew the sign-in if it is about to run out, and store it if it was renewed.
+signIn, renewed, err := c.Fresh(ctx, signIn)
+
+// What the account owns, with titles, kinds and achievement totals, in a handful of requests.
+records, err := c.StoreLibrary(ctx, signIn, epicgames.StoreLibraryParams{
+	CatalogItem:  true,
+	Achievements: true,
+})
+```
+
+What the client reads:
+
+| | Calls |
+|---|---|
+| Signing in | `SignIn`, `Renew`, `Fresh`, `Verify` |
+| What an account owns | `Library`, `StoreLibrary`, `LauncherAssets`, `Entitlements` |
+| The catalog | `CatalogItems`, `Offers` |
+| Prices | `StorePrices`, `StoreOffers` |
+| Achievements | `AchievementTotals`, `Achievements`, `PlayerAchievementTotals`, `PlayerAchievements`, `ProfileAchievements` |
+| The player | `Playtime`, `Wishlist`, `MyAccount`, `Accounts`, `Profile`, `AccountByDisplayName` |
+
+The client paces its requests and waits out a rate limit, for as long as the `context` and
+`WithRateLimitPatience` allow. A call that makes several requests returns what it fetched before
+a failure together with the error. Failures can be told apart with `errors.Is`:
+`ErrSignInAgain`, `ErrCodeRefused`, `ErrCorrectiveAction`, `ErrRateLimited`, `ErrUnreachable`,
+`ErrUnexpectedAnswer` and more.
+
+## Trying it from a terminal
+
+`cmd/epicgames` is a small program that exercises the client and prints what Epic answers as
+JSON. There are no binary releases: run it with `go run`, or build it yourself.
+
+```sh
+go run github.com/drzero42/go-epicgames/cmd/epicgames@latest login
+go run github.com/drzero42/go-epicgames/cmd/epicgames@latest store-library -catalog -achievements
+go run github.com/drzero42/go-epicgames/cmd/epicgames@latest progress -all
+go run github.com/drzero42/go-epicgames/cmd/epicgames@latest -anonymous prices -country DK <namespace>/<offer id>
+```
+
+Without arguments it lists its commands. `login` keeps the sign-in in
+`~/.config/go-epicgames/signin.json`, readable by you only, or in the file `-signin` or
+`$EPICGAMES_SIGNIN` names. That file is a secret: whoever has it reads the account.
 
 ## Scope
 

@@ -1,0 +1,414 @@
+package epicgames
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// GameAchievements is what Epic says about the achievements of one game.
+// Epic keeps achievements per namespace, which it also calls a sandbox.
+type GameAchievements struct {
+	ProductID         string `json:"productId"`
+	SandboxID         string `json:"sandboxId"`
+	TotalAchievements int    `json:"totalAchievements"`
+	TotalProductXP    int    `json:"totalProductXP"`
+	// PlatinumRarity is the share of players holding the platinum award,
+	// which is the award for the whole game.
+	PlatinumRarity *Rarity `json:"platinumRarity"`
+	// AchievementSets are the sets the achievements are divided into.
+	AchievementSets []AchievementSet `json:"achievementSets"`
+	// Achievements is every achievement of the game. It is nil when only
+	// the totals were asked for.
+	Achievements []Achievement `json:"achievements,omitempty"`
+}
+
+// AchievementSet is one of the sets a game's achievements are divided into.
+type AchievementSet struct {
+	AchievementSetID string `json:"achievementSetId"`
+	// IsBase is true for the base game's set.
+	IsBase            bool `json:"isBase"`
+	TotalAchievements int  `json:"totalAchievements"`
+	TotalXP           int  `json:"totalXP"`
+}
+
+// Rarity is the share of players who hold something, in percent.
+type Rarity struct {
+	Percent float64 `json:"percent"`
+}
+
+// Achievement is one achievement of a game. Its texts are in the locale
+// asked for; a hidden achievement has empty locked texts.
+type Achievement struct {
+	// Name identifies the achievement: a player's record names it by this.
+	Name             string `json:"name"`
+	SandboxID        string `json:"sandboxId"`
+	DeploymentID     string `json:"deploymentId"`
+	AchievementSetID string `json:"achievementSetId"`
+	IsBase           bool   `json:"isBase"`
+	Hidden           bool   `json:"hidden"`
+
+	UnlockedDisplayName string `json:"unlockedDisplayName"`
+	LockedDisplayName   string `json:"lockedDisplayName"`
+	UnlockedDescription string `json:"unlockedDescription"`
+	LockedDescription   string `json:"lockedDescription"`
+	FlavorText          string `json:"flavorText"`
+
+	UnlockedIconID   string `json:"unlockedIconId"`
+	LockedIconID     string `json:"lockedIconId"`
+	UnlockedIconLink string `json:"unlockedIconLink"`
+	LockedIconLink   string `json:"lockedIconLink"`
+
+	XP     int              `json:"XP"`
+	Tier   *AchievementTier `json:"tier"`
+	Rarity *Rarity          `json:"rarity"`
+}
+
+// AchievementTier is the tier an achievement's XP puts it in: "bronze",
+// "silver" or "gold", as far as seen.
+type AchievementTier struct {
+	Name     string `json:"name"`
+	HexColor string `json:"hexColor"`
+	Min      int    `json:"min"`
+	Max      int    `json:"max"`
+}
+
+const (
+	gameTotalsSelection = "productId sandboxId totalAchievements totalProductXP platinumRarity { percent } " +
+		"achievementSets { achievementSetId isBase totalAchievements totalXP }"
+	gameListSelection = gameTotalsSelection + " achievements { achievement { " +
+		"name sandboxId deploymentId achievementSetId isBase hidden " +
+		"unlockedDisplayName lockedDisplayName unlockedDescription lockedDescription flavorText " +
+		"unlockedIconId lockedIconId unlockedIconLink lockedIconLink " +
+		"XP tier { name hexColor min max } rarity { percent } } }"
+)
+
+// wireGameAchievements is a game's achievements as Epic sends them: each
+// achievement inside an object of its own, and every field null for a game
+// without achievements.
+type wireGameAchievements struct {
+	GameAchievements
+	ProductID    *string `json:"productId"`
+	Achievements []struct {
+		Achievement Achievement `json:"achievement"`
+	} `json:"achievements"`
+}
+
+// game returns the record, or nil for the all-null record Epic gives for a
+// game without achievements.
+func (w *wireGameAchievements) game() *GameAchievements {
+	if w == nil || w.ProductID == nil {
+		return nil
+	}
+	g := w.GameAchievements
+	g.ProductID = *w.ProductID
+	if w.Achievements != nil {
+		g.Achievements = make([]Achievement, len(w.Achievements))
+		for i, a := range w.Achievements {
+			g.Achievements[i] = a.Achievement
+		}
+	}
+	return &g
+}
+
+// AchievementTotals reads, for each namespace, how many achievements the
+// game has and how they are divided into sets, without the achievements
+// themselves. It needs no sign-in.
+//
+// The answer has a key for every namespace asked for. The value is nil for
+// a game without achievements, and for a namespace that belongs to nothing:
+// Epic answers the two alike. Sixty games go in a request; when a request
+// fails, the games of the requests before it are returned with the error.
+func (c *Client) AchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string]*GameAchievements, error) {
+	// Epic wants a locale with every request for a game's achievements.
+	// The totals hold no text, so which one is sent makes no difference.
+	return c.gameAchievements(ctx, s, "achievement totals", "en", namespaces, gameTotalsSelection)
+}
+
+// Achievements reads everything Epic says about the achievements of each
+// namespace's game: the totals, the sets and every achievement, with texts
+// in the locale asked for, such as "en" or "de". A locale Epic does not know
+// gives English texts. It needs no sign-in.
+//
+// The answer is as [Client.AchievementTotals] gives it, with the
+// achievements filled in. A request holds 35 games, and its answer can be
+// more than a megabyte.
+func (c *Client) Achievements(ctx context.Context, s SignIn, locale string, namespaces []string) (map[string]*GameAchievements, error) {
+	return c.gameAchievements(ctx, s, "achievements", locale, namespaces, gameListSelection)
+}
+
+func (c *Client) gameAchievements(ctx context.Context, s SignIn, name, locale string, namespaces []string, selection string) (map[string]*GameAchievements, error) {
+	q := aliased{
+		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
+		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
+		args:      func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
+		selection: selection,
+	}
+	perRequest := q.fit()
+	games := make(map[string]*GameAchievements, len(namespaces))
+	for len(namespaces) > 0 {
+		batch := namespaces[:min(len(namespaces), perRequest)]
+		namespaces = namespaces[len(batch):]
+
+		query := q.query(len(batch))
+		variables := map[string]any{"l": locale}
+		for i, ns := range batch {
+			variables[fmt.Sprintf("s%d", i)] = ns
+		}
+		var data struct {
+			Achievement map[string]*wireGameAchievements `json:"Achievement"`
+		}
+		if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
+			return games, err
+		}
+		for i, ns := range batch {
+			games[ns] = data.Achievement[alias(i)].game()
+		}
+	}
+	return games, nil
+}
+
+// PlayerRecord is a player's progress in one game's achievements.
+type PlayerRecord struct {
+	EpicAccountID string `json:"epicAccountId"`
+	SandboxID     string `json:"sandboxId"`
+	// TotalUnlocked is the number of achievements unlocked and TotalXP the
+	// sum of their XP. A record can hold nothing: both zero.
+	TotalUnlocked int `json:"totalUnlocked"`
+	TotalXP       int `json:"totalXP"`
+	// AchievementSets has one entry per set the game has, also for a set
+	// the player has unlocked nothing in.
+	AchievementSets []PlayerAchievementSet `json:"achievementSets"`
+	PlayerAwards    []PlayerAward          `json:"playerAwards"`
+	// PlayerAchievements holds the achievements the player has unlocked;
+	// the locked ones are in the game's list only. It is nil when only the
+	// totals were asked for.
+	PlayerAchievements []PlayerAchievement `json:"playerAchievements,omitempty"`
+}
+
+// PlayerAchievementSet is a player's progress in one set of achievements.
+type PlayerAchievementSet struct {
+	AchievementSetID string `json:"achievementSetId"`
+	IsBase           bool   `json:"isBase"`
+	TotalUnlocked    int    `json:"totalUnlocked"`
+	TotalXP          int    `json:"totalXP"`
+}
+
+// PlayerAward is an award a player holds in a game. No award has been seen
+// yet, so the time is kept as Epic sends it.
+type PlayerAward struct {
+	AwardType        string          `json:"awardType"`
+	UnlockedDateTime json.RawMessage `json:"unlockedDateTime"`
+	AchievementSetID string          `json:"achievementSetId"`
+	EpicAccountID    string          `json:"epicAccountId"`
+	SandboxID        string          `json:"sandboxId"`
+}
+
+// PlayerAchievement is one achievement in a player's record.
+type PlayerAchievement struct {
+	// AchievementName is the Name of the [Achievement] in the game's list.
+	AchievementName  string     `json:"achievementName"`
+	AchievementSetID string     `json:"achievementSetId"`
+	IsBase           bool       `json:"isBase"`
+	Unlocked         bool       `json:"unlocked"`
+	UnlockDate       *time.Time `json:"unlockDate"`
+	// Progress is 1 for an unlocked achievement.
+	Progress      float64 `json:"progress"`
+	XP            int     `json:"XP"`
+	EpicAccountID string  `json:"epicAccountId"`
+	SandboxID     string  `json:"sandboxId"`
+}
+
+const (
+	playerTotalsSelection = "epicAccountId sandboxId totalUnlocked totalXP " +
+		"achievementSets { achievementSetId isBase totalUnlocked totalXP } " +
+		"playerAwards { awardType unlockedDateTime achievementSetId epicAccountId sandboxId }"
+	playerListSelection = playerTotalsSelection + " playerAchievements { playerAchievement { " +
+		"achievementName achievementSetId isBase unlocked unlockDate progress XP epicAccountId sandboxId } }"
+)
+
+// wirePlayerRecord is a player's record as Epic sends it: each achievement
+// inside an object of its own.
+type wirePlayerRecord struct {
+	PlayerRecord
+	PlayerAchievements []struct {
+		PlayerAchievement PlayerAchievement `json:"playerAchievement"`
+	} `json:"playerAchievements"`
+}
+
+func (w wirePlayerRecord) record() PlayerRecord {
+	r := w.PlayerRecord
+	if w.PlayerAchievements != nil {
+		r.PlayerAchievements = make([]PlayerAchievement, len(w.PlayerAchievements))
+		for i, a := range w.PlayerAchievements {
+			r.PlayerAchievements[i] = a.PlayerAchievement
+		}
+	}
+	return r
+}
+
+// PlayerAchievementTotals reads the signed-in player's progress in each
+// namespace's game without the achievements themselves: how many are
+// unlocked, the XP earned, the same per set, and the awards held.
+//
+// The answer has a key for every namespace asked for. The value is nil
+// where the player has no record, which says nothing about whether the game
+// was played; a failure to ask is an error instead. Some fifty games go in
+// a request; when a request fails, the games of the requests before it are
+// returned with the error.
+//
+// Epic gives a record to the player it belongs to only. Another player's is
+// read with [Client.ProfileAchievements].
+func (c *Client) PlayerAchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
+	return c.playerRecords(ctx, s, "player achievement totals", namespaces, playerTotalsSelection)
+}
+
+// PlayerAchievements reads the signed-in player's progress in each
+// namespace's game, as [Client.PlayerAchievementTotals] does, with every
+// achievement the player has unlocked and when.
+func (c *Client) PlayerAchievements(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
+	return c.playerRecords(ctx, s, "player achievements", namespaces, playerListSelection)
+}
+
+func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, namespaces []string, selection string) (map[string][]PlayerRecord, error) {
+	q := aliased{
+		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox", shared: "$a: String!",
+		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
+		args:      func(i int) string { return fmt.Sprintf("epicAccountId: $a, sandboxId: $s%d", i) },
+		selection: "records { " + selection + " }",
+	}
+	perRequest := q.fit()
+	records := make(map[string][]PlayerRecord, len(namespaces))
+	for len(namespaces) > 0 {
+		batch := namespaces[:min(len(namespaces), perRequest)]
+		namespaces = namespaces[len(batch):]
+
+		query := q.query(len(batch))
+		variables := map[string]any{"a": s.AccountID}
+		for i, ns := range batch {
+			variables[fmt.Sprintf("s%d", i)] = ns
+		}
+		var data struct {
+			PlayerAchievement map[string]struct {
+				Records []wirePlayerRecord `json:"records"`
+			} `json:"PlayerAchievement"`
+		}
+		if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
+			return records, err
+		}
+		for i, ns := range batch {
+			wire := data.PlayerAchievement[alias(i)].Records
+			if wire == nil {
+				records[ns] = nil
+				continue
+			}
+			recs := make([]PlayerRecord, len(wire))
+			for j, w := range wire {
+				recs[j] = w.record()
+			}
+			records[ns] = recs
+		}
+	}
+	return records, nil
+}
+
+// Profile is a player's profile in the store.
+type Profile struct {
+	EpicAccountID string `json:"epicAccountId"`
+	DisplayName   string `json:"displayName"`
+	// Avatar holds the addresses of the player's picture in three sizes.
+	Avatar *Avatar `json:"avatar"`
+	// Privacy is given to the player the profile belongs to only: it is nil
+	// when anyone else asks.
+	Privacy *ProfilePrivacy `json:"privacy"`
+}
+
+// Avatar is a player's picture, as addresses of images in three sizes.
+type Avatar struct {
+	Small  string `json:"small"`
+	Medium string `json:"medium"`
+	Large  string `json:"large"`
+}
+
+// ProfilePrivacy says who may see a player's achievements.
+type ProfilePrivacy struct {
+	// AccessLevel is "PUBLIC", "FRIENDS" or "FRIENDS_OF_FRIENDS", as far as
+	// seen.
+	AccessLevel string `json:"accessLevel"`
+}
+
+// Profile reads the store profile of any player, by account id. The name
+// and picture are given whatever the player's privacy level, and without a
+// sign-in too. An account id that belongs to nobody fails with an error
+// that is [ErrNotFound].
+func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profile, error) {
+	const query = "query ($id: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
+		"epicAccountId displayName avatar { small medium large } privacy { accessLevel } } } }"
+	var data struct {
+		PlayerProfile struct {
+			PlayerProfile *Profile `json:"playerProfile"`
+		} `json:"PlayerProfile"`
+	}
+	if err := c.graphql(ctx, s, "player profile", query, map[string]any{"id": accountID}, &data); err != nil {
+		return Profile{}, err
+	}
+	if data.PlayerProfile.PlayerProfile == nil {
+		return Profile{}, &Error{Service: ServiceStore, Call: "player profile", Status: 200,
+			Err: fmt.Errorf("the answer has no profile and no error")}
+	}
+	return *data.PlayerProfile.PlayerProfile, nil
+}
+
+// ProfileAchievements is Epic's answer about a player's progress in one
+// game, asked through the player's profile. It is one of two things: the
+// record, or a message saying why there is none.
+type ProfileAchievements struct {
+	// Record is the player's record, or nil.
+	Record *PlayerRecord
+	// Message is Epic's reason when Record is nil, in words only: "Request
+	// failed with status code 403" when the player does not let the asker
+	// see the record, and "Request failed with status code 404" when the
+	// player has no record in the game.
+	Message string
+}
+
+// ProfileAchievements reads any player's progress in one game, which is how
+// another player's achievements are read. Whether Epic gives the record
+// depends on the privacy level the player has chosen and on who asks: see
+// [ProfileAchievements].
+//
+// The game is named by the ProductID of its [GameAchievements], not by its
+// namespace. An account id that belongs to nobody fails with an error that
+// is [ErrNotFound].
+func (c *Client) ProfileAchievements(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
+	const name = "profile achievements"
+	const query = "query ($id: String!, $pid: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
+		"productAchievements(productId: $pid) { __typename ... on ServiceError { message } " +
+		"... on PlayerProductAchievementsResponseSuccess { data { " + playerListSelection + " } } } } } }"
+	var data struct {
+		PlayerProfile struct {
+			PlayerProfile *struct {
+				ProductAchievements *struct {
+					Typename string            `json:"__typename"`
+					Message  string            `json:"message"`
+					Data     *wirePlayerRecord `json:"data"`
+				} `json:"productAchievements"`
+			} `json:"playerProfile"`
+		} `json:"PlayerProfile"`
+	}
+	if err := c.graphql(ctx, s, name, query, map[string]any{"id": accountID, "pid": productID}, &data); err != nil {
+		return ProfileAchievements{}, err
+	}
+	profile := data.PlayerProfile.PlayerProfile
+	if profile == nil || profile.ProductAchievements == nil {
+		return ProfileAchievements{}, &Error{Service: ServiceStore, Call: name, Status: 200,
+			Err: fmt.Errorf("the answer has no achievements and no error")}
+	}
+	answer := profile.ProductAchievements
+	if answer.Data == nil {
+		return ProfileAchievements{Message: answer.Message}, nil
+	}
+	record := answer.Data.record()
+	return ProfileAchievements{Record: &record}, nil
+}

@@ -1,0 +1,646 @@
+package epicgames
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// store makes a fake whose GraphQL service answers with respond, and checks
+// on every request that it is one the store accepts.
+func store(t *testing.T, respond func(query string, variables map[string]any) (status int, body string), opts ...Option) (*Client, *fake) {
+	t.Helper()
+	return newFake(t, func(w http.ResponseWriter, r request) {
+		if r.Method != http.MethodPost || r.Path != "/graphql" {
+			t.Errorf("the store was asked with %s %s", r.Method, r.Path)
+		}
+		if got := r.Header.Get("User-Agent"); got != LauncherIdentity().StoreUserAgent {
+			t.Errorf("the store got User-Agent %q, want the store's own", got)
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		query, variables := r.graphql(t)
+		checkStoreLimits(t, query)
+		status, body := respond(query, variables)
+		answer(w, status, body)
+	}, opts...)
+}
+
+// perAlias builds the data of an aliased query: one answer per alias, made
+// by each from the alias's number.
+func perAlias(top, query string, each func(i int) string) string {
+	parts := make([]string, aliases(query))
+	for i := range parts {
+		parts[i] = fmt.Sprintf(`"n%d":%s`, i, each(i))
+	}
+	return fmt.Sprintf(`{"data":{%q:{%s}}}`, top, strings.Join(parts, ","))
+}
+
+const noAchievements = `{"productId":null,"sandboxId":null,"totalAchievements":null,"totalProductXP":null,"platinumRarity":null,"achievementSets":[],"achievements":null}`
+
+func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
+	namespaces := names("ns", 130)
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		if strings.Contains(query, "achievement {") {
+			t.Errorf("the totals were asked for with every achievement: %s", query[:200])
+		}
+		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
+			ns := v[fmt.Sprintf("s%d", i)].(string)
+			if strings.HasSuffix(ns, "7") {
+				return noAchievements
+			}
+			return fmt.Sprintf(`{"productId":"product-of-%s","sandboxId":%q,"totalAchievements":12,"totalProductXP":1000,
+				"platinumRarity":{"percent":1.5},
+				"achievementSets":[{"achievementSetId":"set","isBase":true,"totalAchievements":12,"totalXP":1000}]}`, ns, ns)
+		})
+	})
+
+	// No sign-in: Epic answers a game's achievements without one.
+	games, err := c.AchievementTotals(context.Background(), SignIn{}, namespaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := f.seen()
+	if len(seen) != 3 {
+		t.Errorf("%d requests were made for 130 games, want 3 of at most 60", len(seen))
+	}
+	for _, r := range seen {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("an Authorization header was sent without a sign-in")
+		}
+	}
+	if len(games) != 130 {
+		t.Fatalf("the answer has %d keys, want one for each of the 130 namespaces", len(games))
+	}
+	g := games["ns-64"]
+	if g == nil || g.ProductID != "product-of-ns-64" || g.SandboxID != "ns-64" || g.TotalAchievements != 12 || g.TotalProductXP != 1000 {
+		t.Fatalf("ns-64 decoded wrongly: %+v", g)
+	}
+	if g.PlatinumRarity == nil || g.PlatinumRarity.Percent != 1.5 || len(g.AchievementSets) != 1 || !g.AchievementSets[0].IsBase {
+		t.Errorf("rarity and sets decoded wrongly: %+v", g)
+	}
+	if g.Achievements != nil {
+		t.Errorf("the totals came with achievements")
+	}
+	if got, ok := games["ns-7"]; !ok || got != nil {
+		t.Errorf("a game without achievements must be a nil value under its key; got %v, present %v", got, ok)
+	}
+}
+
+func TestAchievementsGivesEveryAchievementInTheLocaleAskedFor(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		if v["l"] != "de" {
+			t.Errorf("locale sent: %v", v["l"])
+		}
+		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
+			return `{"productId":"p","sandboxId":"s","totalAchievements":2,"totalProductXP":150,"platinumRarity":{"percent":0.5},
+				"achievementSets":[{"achievementSetId":"set","isBase":true,"totalAchievements":2,"totalXP":150}],
+				"achievements":[
+					{"achievement":{"name":"first","sandboxId":"s","deploymentId":"d","achievementSetId":"set","isBase":true,"hidden":false,
+						"unlockedDisplayName":"Erster","lockedDisplayName":"Erster","unlockedDescription":"Tu es","lockedDescription":"Tu es",
+						"flavorText":"","unlockedIconId":"u","lockedIconId":"l","unlockedIconLink":"https://example.com/u.png",
+						"lockedIconLink":"https://example.com/l.png","XP":50,"tier":{"name":"silver","hexColor":"#aaa","min":50,"max":99},
+						"rarity":{"percent":42.1}}},
+					{"achievement":{"name":"secret","sandboxId":"s","deploymentId":"d","achievementSetId":"set","isBase":true,"hidden":true,
+						"unlockedDisplayName":"Geheim","lockedDisplayName":"","unlockedDescription":"Psst","lockedDescription":"",
+						"flavorText":"","unlockedIconId":"u","lockedIconId":"l","unlockedIconLink":"","lockedIconLink":"","XP":100,
+						"tier":{"name":"gold","hexColor":"#ff0","min":100,"max":200},"rarity":{"percent":3}}}
+				]}`
+		})
+	})
+
+	games, err := c.Achievements(context.Background(), SignIn{}, "de", names("ns", 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.seen()); n != 3 {
+		t.Errorf("%d requests were made for 100 games, want 3 of at most 35", n)
+	}
+	g := games["ns-99"]
+	if g == nil || len(g.Achievements) != 2 {
+		t.Fatalf("ns-99: %+v", g)
+	}
+	first, secret := g.Achievements[0], g.Achievements[1]
+	if first.Name != "first" || first.UnlockedDisplayName != "Erster" || first.XP != 50 || first.Tier == nil || first.Tier.Name != "silver" ||
+		first.Tier.Max != 99 || first.Rarity == nil || first.Rarity.Percent != 42.1 || first.UnlockedIconLink == "" {
+		t.Errorf("the first achievement decoded wrongly: %+v", first)
+	}
+	if !secret.Hidden || secret.LockedDisplayName != "" || secret.UnlockedDisplayName != "Geheim" {
+		t.Errorf("the hidden achievement decoded wrongly: %+v", secret)
+	}
+}
+
+func TestAchievementsKeepsWhatItFetchedWhenARequestFails(t *testing.T) {
+	var requests atomic.Int64
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		if requests.Add(1) == 2 {
+			return http.StatusInternalServerError, `{"errors":[{"message":"Invalid request","correlationId":"c","stack":null,"status":500}]}`
+		}
+		return http.StatusOK, perAlias("Achievement", query, func(int) string { return noAchievements })
+	})
+	games, err := c.AchievementTotals(context.Background(), SignIn{}, names("ns", 130))
+	var e *Error
+	if !errors.As(err, &e) || e.Status != 500 || len(e.GraphQL) != 1 || e.GraphQL[0].Message != "Invalid request" {
+		t.Fatalf("err = %v, want the store's error", err)
+	}
+	if errors.Is(err, ErrUnexpectedAnswer) {
+		t.Errorf("the store's own error is taken for an unexpected answer")
+	}
+	if len(games) != 60 {
+		t.Errorf("got %d games with the error, want the first request's 60", len(games))
+	}
+}
+
+func TestPlayerAchievements(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		if v["a"] != "account-1" {
+			t.Errorf("account id sent: %v", v["a"])
+		}
+		return http.StatusOK, perAlias("PlayerAchievement", query, func(i int) string {
+			switch v[fmt.Sprintf("s%d", i)] {
+			case "played":
+				return `{"records":[{"epicAccountId":"account-1","sandboxId":"played","totalUnlocked":1,"totalXP":10,
+					"achievementSets":[{"achievementSetId":"base","isBase":true,"totalUnlocked":1,"totalXP":10},
+						{"achievementSetId":"dlc","isBase":false,"totalUnlocked":0,"totalXP":0}],
+					"playerAwards":[],
+					"playerAchievements":[{"playerAchievement":{"achievementName":"first","achievementSetId":"base","isBase":true,
+						"unlocked":true,"unlockDate":"2026-01-02T15:04:05.678Z","progress":1,"XP":10,"epicAccountId":"account-1","sandboxId":"played"}}]}]}`
+			case "empty":
+				return `{"records":[{"epicAccountId":"account-1","sandboxId":"empty","totalUnlocked":0,"totalXP":0,
+					"achievementSets":[{"achievementSetId":"base","isBase":true,"totalUnlocked":0,"totalXP":0}],"playerAwards":[],"playerAchievements":[]}]}`
+			default:
+				return `{"records":null}`
+			}
+		})
+	})
+
+	records, err := c.PlayerAchievements(context.Background(), testSignIn(), []string{"played", "never", "empty"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.seen()[0].Header.Get("Authorization"); got != "bearer access-1" {
+		t.Errorf("Authorization = %q", got)
+	}
+	if len(records) != 3 {
+		t.Fatalf("the answer has %d keys, want one for each namespace", len(records))
+	}
+	if got, ok := records["never"]; !ok || got != nil {
+		t.Errorf("no record must be a nil value under its key; got %v, present %v", got, ok)
+	}
+	played := records["played"]
+	if len(played) != 1 || played[0].TotalUnlocked != 1 || played[0].TotalXP != 10 || len(played[0].AchievementSets) != 2 {
+		t.Fatalf("the record decoded wrongly: %+v", played)
+	}
+	a := played[0].PlayerAchievements
+	if len(a) != 1 || a[0].AchievementName != "first" || !a[0].Unlocked || a[0].Progress != 1 || a[0].XP != 10 ||
+		a[0].UnlockDate == nil || !a[0].UnlockDate.Equal(time.Date(2026, 1, 2, 15, 4, 5, 678e6, time.UTC)) {
+		t.Errorf("the achievement decoded wrongly: %+v", a)
+	}
+	if empty := records["empty"]; len(empty) != 1 || empty[0].TotalUnlocked != 0 || len(empty[0].PlayerAchievements) != 0 {
+		t.Errorf("a record that holds nothing is still a record: %+v", empty)
+	}
+}
+
+func TestPlayerAchievementTotalsLeavesTheAchievementsOut(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		if strings.Contains(query, "playerAchievements") {
+			t.Errorf("the totals were asked for with every achievement")
+		}
+		return http.StatusOK, perAlias("PlayerAchievement", query, func(int) string {
+			return `{"records":[{"epicAccountId":"account-1","sandboxId":"s","totalUnlocked":3,"totalXP":30,"achievementSets":[],"playerAwards":[]}]}`
+		})
+	})
+	records, err := c.PlayerAchievementTotals(context.Background(), testSignIn(), names("ns", 120))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 120 || records["ns-119"][0].TotalUnlocked != 3 || records["ns-119"][0].PlayerAchievements != nil {
+		t.Errorf("the totals decoded wrongly: %d keys, %+v", len(records), records["ns-119"])
+	}
+	if n := len(f.seen()); n < 2 || n > 3 {
+		t.Errorf("%d requests were made for 120 games", n)
+	}
+}
+
+func TestProfile(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		if v["id"] == "nobody" {
+			return http.StatusOK, `{"data":{"PlayerProfile":{"playerProfile":null}},"errors":[{"message":"ProfileQuery/playerProfile: Request failed with status code 404",
+				"path":["PlayerProfile","playerProfile"],"status":404,"correlationId":"c","serviceResponse":"{}","stack":null}]}`
+		}
+		return http.StatusOK, `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2","displayName":"Other",
+			"avatar":{"small":"https://example.com/s.png","medium":"https://example.com/m.png","large":"https://example.com/l.png"},"privacy":null}}}}`
+	})
+
+	p, err := c.Profile(context.Background(), testSignIn(), "account-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.EpicAccountID != "account-2" || p.DisplayName != "Other" || p.Avatar == nil || p.Avatar.Large == "" {
+		t.Errorf("the profile decoded wrongly: %+v", p)
+	}
+	if p.Privacy != nil {
+		t.Errorf("privacy is given to the owner only, and must be nil for anyone else")
+	}
+
+	_, err = c.Profile(context.Background(), testSignIn(), "nobody")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("err = %v, want not found for an account id that belongs to nobody", err)
+	}
+}
+
+func TestProfileAchievementsIsARecordOrAReason(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		if v["pid"] != "product-1" {
+			t.Errorf("the game must be named by product id; sent %v", v["pid"])
+		}
+		wrap := func(inner string) string {
+			return `{"data":{"PlayerProfile":{"playerProfile":{"productAchievements":` + inner + `}}}}`
+		}
+		switch v["id"] {
+		case "public":
+			return http.StatusOK, wrap(`{"__typename":"PlayerProductAchievementsResponseSuccess","data":{"epicAccountId":"public","sandboxId":"s",
+				"totalUnlocked":2,"totalXP":20,"achievementSets":[],"playerAwards":[],
+				"playerAchievements":[{"playerAchievement":{"achievementName":"a","unlocked":true,"unlockDate":"2026-01-02T15:04:05.678Z","XP":10}},
+					{"playerAchievement":{"achievementName":"b","unlocked":true,"unlockDate":"2026-01-02T15:04:05.678Z","XP":10}}]}}`)
+		case "private":
+			return http.StatusOK, wrap(`{"__typename":"ServiceError","message":"Request failed with status code 403"}`)
+		default:
+			return http.StatusOK, wrap(`{"__typename":"ServiceError","message":"Request failed with status code 404"}`)
+		}
+	})
+
+	got, err := c.ProfileAchievements(context.Background(), SignIn{}, "public", "product-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Record == nil || got.Record.TotalUnlocked != 2 || len(got.Record.PlayerAchievements) != 2 || got.Record.PlayerAchievements[1].AchievementName != "b" {
+		t.Errorf("the record decoded wrongly: %+v", got.Record)
+	}
+	for id, want := range map[string]string{"private": "Request failed with status code 403", "unplayed": "Request failed with status code 404"} {
+		got, err := c.ProfileAchievements(context.Background(), SignIn{}, id, "product-1")
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if got.Record != nil || got.Message != want {
+			t.Errorf("%s: record %v, message %q, want no record and %q", id, got.Record, got.Message, want)
+		}
+	}
+}
+
+const priceJSON = `{"id":%q,"namespace":"ns","price":{"totalPrice":{"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}}`
+
+func TestStorePricesKeepsTheOrderAndAllowsAMissingOffer(t *testing.T) {
+	refs := make([]OfferRef, 70)
+	for i := range refs {
+		refs[i] = OfferRef{Namespace: "ns", ID: fmt.Sprintf("offer-%d", i)}
+	}
+	refs[3].ID = "gone"
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		if v["c"] != "DK" {
+			t.Errorf("country sent: %v", v["c"])
+		}
+		data := perAlias("Catalog", query, func(i int) string {
+			id := v[fmt.Sprintf("id%d", i)].(string)
+			if id == "gone" {
+				return "null"
+			}
+			return fmt.Sprintf(priceJSON, id)
+		})
+		if v["id3"] == "gone" {
+			data = strings.TrimSuffix(data, "}") + `,"errors":[{"message":"CatalogQuery/catalogOffer: Request failed with status code 404",
+				"path":["Catalog","n3"],"status":404,"correlationId":"c","serviceResponse":"{}","stack":null}]}`
+		}
+		return http.StatusOK, data
+	})
+
+	offers, err := c.StorePrices(context.Background(), SignIn{}, "DK", refs)
+	if err != nil {
+		t.Fatalf("an offer Epic does not have must not fail the rest: %v", err)
+	}
+	if len(offers) != len(refs) {
+		t.Fatalf("got %d entries for %d offers", len(offers), len(refs))
+	}
+	for i, o := range offers {
+		switch {
+		case i == 3:
+			if o != nil {
+				t.Errorf("the missing offer is not nil: %+v", o)
+			}
+		case o == nil || o.ID != refs[i].ID:
+			t.Fatalf("entry %d is %+v, want offer %s", i, o, refs[i].ID)
+		}
+	}
+	p := offers[0].Price
+	if p == nil || p.TotalPrice.OriginalPrice != 5900 || p.TotalPrice.DiscountPrice != 2950 || p.TotalPrice.Discount != 2950 || p.TotalPrice.CurrencyCode != "DKK" {
+		t.Errorf("the price decoded wrongly: %+v", p)
+	}
+	if n := len(f.seen()); n != 2 {
+		t.Errorf("%d requests were made for 70 offers, want 2", n)
+	}
+	if f.seen()[0].Header.Get("Authorization") != "" {
+		t.Errorf("an Authorization header was sent without a sign-in")
+	}
+}
+
+func TestStorePricesFailsOnAnyOtherError(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Catalog":{"n0":null}},"errors":[{"message":"upstream trouble","path":["Catalog","n0"],"status":500}]}`
+	})
+	_, err := c.StorePrices(context.Background(), SignIn{}, "DK", []OfferRef{{Namespace: "ns", ID: "a"}})
+	if err == nil {
+		t.Fatal("an error that is not a missing offer was swallowed")
+	}
+}
+
+const storeOfferJSON = `{"id":"offer-1","namespace":"ns","title":"Offer","description":"d","longDescription":"long","offerType":"BASE_GAME",
+	"status":"ACTIVE","productSlug":null,"urlSlug":"offer","url":null,"developer":null,"seller":{"id":"s1","name":"Seller"},
+	"effectiveDate":"2026-01-02T15:04:05.678Z","expiryDate":null,"releaseDate":"2026-01-02T15:04:05.678Z","isCodeRedemptionOnly":false,
+	"keyImages":[{"type":"OfferImageWide","url":"https://example.com/o.png"}],"items":[{"id":"audience1","namespace":"ns"}],
+	"categories":[{"path":"games"}],"tags":[{"id":"1203","name":"Action"}],"customAttributes":[{"key":"k","value":"v"}]%s}`
+
+func TestStoreOffersAsksForAPriceOnlyWithACountry(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		price := ""
+		if strings.Contains(query, "price(") {
+			price = `,"price":{"totalPrice":{"originalPrice":5900,"discountPrice":5900,"discount":0,"currencyCode":"USD"}}`
+		}
+		return http.StatusOK, perAlias("Catalog", query, func(int) string { return fmt.Sprintf(storeOfferJSON, price) })
+	})
+	refs := []OfferRef{{Namespace: "ns", ID: "offer-1"}}
+
+	without, err := c.StoreOffers(context.Background(), SignIn{}, "", refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without[0].Price != nil {
+		t.Errorf("a price came though no country was given")
+	}
+	if _, v := f.seen()[0].graphql(t); len(v) != 2 {
+		t.Errorf("variables sent without a country: %v", v)
+	}
+
+	with, err := c.StoreOffers(context.Background(), SignIn{}, "US", refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := with[0]
+	if o.Price == nil || o.Price.TotalPrice.CurrencyCode != "USD" {
+		t.Errorf("the price decoded wrongly: %+v", o.Price)
+	}
+	if o.Title != "Offer" || o.Seller == nil || o.Seller.Name != "Seller" || o.Developer != "" || o.ExpiryDate != nil || o.ReleaseDate == nil ||
+		len(o.Tags) != 1 || o.Tags[0].Name != "Action" || len(o.CustomAttributes) != 1 || o.CustomAttributes[0].Key != "k" || len(o.Items) != 1 {
+		t.Errorf("the offer decoded wrongly: %+v", o)
+	}
+}
+
+func TestWishlist(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		if !strings.Contains(query, "wishlistItems") || v["c"] != "DK" {
+			t.Errorf("asked with %v: %s", v, query)
+		}
+		offer := fmt.Sprintf(storeOfferJSON, `,"price":{"totalPrice":{"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}`)
+		return http.StatusOK, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"id":"w1","offerId":"offer-1","namespace":"ns",
+			"created":"2026-01-02T15:04:05.678Z","updated":"2026-01-03T15:04:05.678Z","order":null,"isFirstTime":null,"offer":` + offer + `}]}}}}`
+	})
+	items, err := c.Wishlist(context.Background(), testSignIn(), "DK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items", len(items))
+	}
+	w := items[0]
+	if w.ID != "w1" || w.OfferID != "offer-1" || w.Namespace != "ns" || w.Created.Day() != 2 || w.Updated.Day() != 3 {
+		t.Errorf("the item decoded wrongly: %+v", w)
+	}
+	if w.Offer == nil || w.Offer.Title != "Offer" || w.Offer.Price == nil || w.Offer.Price.TotalPrice.DiscountPrice != 2950 {
+		t.Errorf("the offer decoded wrongly: %+v", w.Offer)
+	}
+}
+
+func TestWishlistWithoutASignInIsAnError(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		if strings.Contains(query, "price(") || len(v) != 0 {
+			t.Errorf("a price was asked for though no country was given")
+		}
+		return http.StatusOK, `{"errors":[{"message":"Unexpected error value: { success: false, message: \"` + strings.Repeat("WishlistQuery/wishlistItems: ", 400) +
+			`com.epicgames.wishlist.notLoggedIn\" }","status":500,"correlationId":"c","stack":null}],"data":{"Wishlist":{"wishlistItems":null}}}`
+	})
+	_, err := c.Wishlist(context.Background(), SignIn{}, "")
+	var e *Error
+	if !errors.As(err, &e) || len(e.GraphQL) != 1 {
+		t.Fatalf("err = %v, want the store's error", err)
+	}
+	if len(err.Error()) > 500 {
+		t.Errorf("the error prints %d characters of Epic's message", len(err.Error()))
+	}
+	if !strings.HasSuffix(e.GraphQL[0].Message, `notLoggedIn" }`) {
+		t.Errorf("the whole message is not kept in the error")
+	}
+}
+
+func TestStoreLibrary(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		record := func(i int, extra string) string {
+			return fmt.Sprintf(`{"namespace":"ns%d","catalogItemId":"item%d","appName":"app%d","productId":"p","sandboxName":"Live",
+				"sandboxType":"PUBLIC","recordType":"APPLICATION","acquisitionDate":"2026-01-02T15:04:05.678Z","availableDate":null,
+				"dependencies":[{"namespace":"ns0","catalogItemId":"item0"}]%s}`, i, i, i, extra)
+		}
+		if v["cursor"] == nil {
+			return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[` +
+				record(1, `,"catalogItem":{"id":"item1","namespace":"ns1","title":"The Game","description":"d","longDescription":null,
+					"developer":"Dev","itemType":"DURABLE","status":"ACTIVE","entitlementName":"e","entitlementType":"EXECUTABLE",
+					"creationDate":"1778615235798","lastModifiedDate":"1778615235798","eulaIds":null,"technicalDetails":null,
+					"categories":[{"path":"games"}],
+					"keyImages":[{"type":"DieselGameBox","url":"https://example.com/a.png","alt":"a","width":10,"height":20,"size":30,"md5":"m","uploadedDate":"1778615235798"}],
+					"releaseInfo":[{"appId":"app1","platform":["Windows"],"dateAdded":null}],
+					"customAttributes":[{"key":"FolderName","value":"x","type":"STRING"}],
+					"mainGameItem":null,"dlcItemList":[{"id":"dlc1"}],"offers":[]},
+				  "achievements":{"productId":"p","sandboxId":"ns1","totalAchievements":12,"totalProductXP":1000,"platinumRarity":{"percent":2},
+					"achievementSets":[{"achievementSetId":"set","isBase":true,"totalAchievements":12,"totalXP":1000}]}`) +
+				`],"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}}}`
+		}
+		return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[` +
+			record(2, `,"catalogItem":{"id":"item2","namespace":"ns2","title":"The DLC","categories":[{"path":"addons"}],
+				"creationDate":"1778615235798","lastModifiedDate":"1778615235798","keyImages":[],"releaseInfo":[],"customAttributes":[],
+				"mainGameItem":{"id":"item1"},"dlcItemList":null,"offers":[]},
+			  "achievements":{"productId":null,"sandboxId":null,"totalAchievements":null,"totalProductXP":null,"platinumRarity":null,"achievementSets":[]}`) +
+			`],"responseMetadata":{"nextCursor":null,"stateToken":"st"}}}}}`
+	})
+
+	records, err := c.StoreLibrary(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true, Achievements: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || len(f.seen()) != 2 {
+		t.Fatalf("got %d records in %d requests, want 2 in 2", len(records), len(f.seen()))
+	}
+	if _, v := f.seen()[1].graphql(t); v["cursor"] != "c2" {
+		t.Errorf("the second page was asked for with cursor %v", v["cursor"])
+	}
+	game := records[0]
+	if game.Namespace != "ns1" || game.AppName != "app1" || game.AcquisitionDate.Year() != 2026 || !game.AvailableDate.IsZero() ||
+		len(game.Dependencies) != 1 || game.Dependencies[0].CatalogItemID != "item0" {
+		t.Errorf("the record decoded wrongly: %+v", game)
+	}
+	item := game.CatalogItem
+	if item == nil || item.Title != "The Game" || item.MainGameItem != nil || len(item.DLCItemList) != 1 || item.LongDescription != "" {
+		t.Fatalf("the catalog item decoded wrongly: %+v", item)
+	}
+	// The store gives a catalog item's times as milliseconds since 1970.
+	if want := time.UnixMilli(1778615235798).UTC(); !item.CreationDate.Equal(want) || !item.KeyImages[0].UploadedDate.Equal(want) {
+		t.Errorf("CreationDate = %v, want %v", item.CreationDate, want)
+	}
+	if !item.ReleaseInfo[0].DateAdded.IsZero() || item.KeyImages[0].Height != 20 || item.CustomAttributes[0].Type != "STRING" {
+		t.Errorf("the catalog item's lists decoded wrongly: %+v", item)
+	}
+	if game.Achievements == nil || game.Achievements.TotalAchievements != 12 {
+		t.Errorf("the achievement totals decoded wrongly: %+v", game.Achievements)
+	}
+	dlc := records[1]
+	if dlc.CatalogItem.MainGameItem == nil || dlc.CatalogItem.MainGameItem.ID != "item1" {
+		t.Errorf("a DLC is told by its main game item: %+v", dlc.CatalogItem)
+	}
+	if dlc.Achievements != nil {
+		t.Errorf("a game without achievements must have nil totals")
+	}
+}
+
+func TestStoreLibraryAsksForOnlyWhatTheCallerChose(t *testing.T) {
+	c, f := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[],"responseMetadata":{"nextCursor":null,"stateToken":"st"}}}}}`
+	})
+	ctx := context.Background()
+	if _, err := c.StoreLibrary(ctx, testSignIn(), StoreLibraryParams{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StoreLibrary(ctx, testSignIn(), StoreLibraryParams{IncludeNamespaces: []string{"ns1", `odd"one`}, CatalogItem: true}); err != nil {
+		t.Fatal(err)
+	}
+	bare, _ := f.seen()[0].graphql(t)
+	if strings.Contains(bare, "catalogItem {") || strings.Contains(bare, "achievements {") || strings.Contains(bare, "params") {
+		t.Errorf("the bare list was asked for with more: %s", bare)
+	}
+	narrowed, _ := f.seen()[1].graphql(t)
+	if !strings.Contains(narrowed, `params: { includeNs: ["ns1","odd\"one"] }`) {
+		t.Errorf("the namespaces are not in the query as quoted strings: %s", narrowed)
+	}
+	if !strings.Contains(narrowed, "catalogItem {") || strings.Contains(narrowed, "achievements {") {
+		t.Errorf("the selection is not what was chosen: %s", narrowed)
+	}
+}
+
+func TestStoreLibraryReturnsAPageThatCameWithErrors(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[
+			{"namespace":"ns1","catalogItemId":"item1","appName":"app1","acquisitionDate":"2026-01-02T15:04:05.678Z","catalogItem":null}],
+			"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}},
+			"errors":[{"message":"Library/LibraryItem/catalogItem: socket hang up","path":["Library","libraryItems","records",0,"catalogItem"],"status":500}]}`
+	})
+	records, err := c.StoreLibrary(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true})
+	if err == nil {
+		t.Fatal("no error, though the store answered with one")
+	}
+	if len(records) != 1 || records[0].CatalogItem != nil {
+		t.Errorf("got %d records with the error, want the one Epic sent, without its catalog item", len(records))
+	}
+}
+
+func TestAccounts(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		if r.Path == "/account/api/public/account/displayName/Player One" {
+			answer(w, http.StatusOK, `{"id":"account-1","displayName":"Player One","externalAuths":{}}`)
+			return
+		}
+		query, v := r.graphql(t)
+		if strings.Contains(query, "myAccount") {
+			answer(w, http.StatusOK, `{"data":{"Account":{"myAccount":{"id":"account-1","displayName":"Player One","email":"p@example.com",
+				"country":"DK","name":"Player","lastName":"One","preferredLanguage":"da","tfaEnabled":true,"emailVerified":true,
+				"externalAuths":[{"type":"steam","externalAuthId":"x","externalAuthIdType":"t","accountId":"account-1",
+					"externalDisplayName":"p1","authIds":[{"id":"x","type":"t"}]}]}}}}`)
+			return
+		}
+		ids := v["ids"].([]any)
+		if len(ids) != 2 || ids[0] != "account-1" {
+			t.Errorf("ids sent: %v", ids)
+		}
+		answer(w, http.StatusOK, `{"data":{"Account":{"accounts":[
+			{"id":"account-1","displayName":"Player One","email":null,"tfaEnabled":null,"externalAuths":[]},
+			{"id":"account-2","displayName":"Other","email":null,"tfaEnabled":null,"externalAuths":[]}]}}}`)
+	})
+	ctx := context.Background()
+
+	me, err := c.MyAccount(ctx, testSignIn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if me.ID != "account-1" || me.Email != "p@example.com" || me.TFAEnabled == nil || !*me.TFAEnabled ||
+		len(me.ExternalAuths) != 1 || me.ExternalAuths[0].Type != "steam" || me.ExternalAuths[0].AuthIDs[0].ID != "x" {
+		t.Errorf("my account decoded wrongly: %+v", me)
+	}
+
+	others, err := c.Accounts(ctx, SignIn{}, []string{"account-1", "account-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(others) != 2 || others[1].DisplayName != "Other" || others[1].Email != "" || others[1].TFAEnabled != nil {
+		t.Errorf("accounts decoded wrongly: %+v", others)
+	}
+
+	found, err := c.AccountByDisplayName(ctx, testSignIn(), "Player One")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.ID != "account-1" || found.DisplayName != "Player One" {
+		t.Errorf("the lookup decoded wrongly: %+v", found)
+	}
+	last := f.seen()[2]
+	if last.Method != http.MethodGet || last.Header.Get("Authorization") != "bearer access-1" {
+		t.Errorf("the lookup was %s with Authorization %q", last.Method, last.Header.Get("Authorization"))
+	}
+}
+
+func TestCountTokens(t *testing.T) {
+	tests := []struct {
+		query string
+		want  int
+	}{
+		{"", 0},
+		{"query { Account { myAccount { id } } }", 10},
+		{"query ($l: String!, $s0: String!) { Achievement { n0: productAchievementsRecordBySandbox(sandboxId: $s0, locale: $l) { productId } } }", 34},
+		{"{ a { __typename ... on B { c } } }", 12},
+		{`{ a(params: { includeNs: [x, y] }) { b } }`, 18},
+	}
+	for _, tt := range tests {
+		if got := countTokens(tt.query); got != tt.want {
+			t.Errorf("countTokens(%q) = %d, want %d", tt.query, got, tt.want)
+		}
+	}
+}
+
+func TestHowManyGamesFitInARequest(t *testing.T) {
+	q := aliased{
+		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
+		decl: func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
+		args: func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
+	}
+	q.selection = gameTotalsSelection
+	if got := q.fit(); got != 60 {
+		t.Errorf("%d games' totals fit in a request, want the store's most: 60", got)
+	}
+	// Epic answered 35 games with every achievement and refused 37.
+	q.selection = gameListSelection
+	if got := q.fit(); got != 35 {
+		t.Errorf("%d games' achievements fit in a request, want 35", got)
+	}
+	if n := countTokens(q.query(q.fit())); n > 2500 {
+		t.Errorf("the fullest query has %d tokens", n)
+	}
+}

@@ -1,0 +1,305 @@
+package epicgames
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestARateLimitIsWaitedOut(t *testing.T) {
+	tests := []struct {
+		name       string
+		limit      func(w http.ResponseWriter)
+		wantWaits  []time.Duration
+		retryAfter time.Duration
+	}{
+		{
+			name: "429 that says how long",
+			limit: func(w http.ResponseWriter) {
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			wantWaits: []time.Duration{7 * time.Second, 7 * time.Second},
+		},
+		{
+			name:      "429 that does not",
+			limit:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+			wantWaits: []time.Duration{5 * time.Second, 10 * time.Second},
+		},
+		{
+			name: "Epic's throttled error",
+			limit: func(w http.ResponseWriter) {
+				epicError(w, http.StatusForbidden, "errors.com.epicgames.common.throttled", 1041, "Wait 3 seconds")
+			},
+			wantWaits: []time.Duration{5 * time.Second, 10 * time.Second},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) {})
+			f.srv.Config.Handler = limitedThen(2, tt.limit, `[{"accountId":"account-1","artifactId":"app","totalTime":60}]`)
+
+			played, err := c.Playtime(context.Background(), testSignIn())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(played) != 1 {
+				t.Errorf("got %d records after the limit lifted", len(played))
+			}
+			if got := f.waited(); !equalDurations(got, tt.wantWaits) {
+				t.Errorf("the client waited %v, want %v", got, tt.wantWaits)
+			}
+		})
+	}
+}
+
+func TestARateLimitThatOutlastsThePatienceIsATypedError(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		w.Header().Set("Retry-After", "40")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}, WithRateLimitPatience(time.Minute))
+
+	_, err := c.Playtime(context.Background(), testSignIn())
+
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want a rate limit", err)
+	}
+	var limit *RateLimitError
+	if !errors.As(err, &limit) {
+		t.Fatalf("the error is a %T, want a *RateLimitError", err)
+	}
+	if limit.Service != ServiceLibrary || limit.RetryAfter != 40*time.Second || limit.Waited != 40*time.Second {
+		t.Errorf("the error says %+v", limit)
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusTooManyRequests {
+		t.Errorf("the answer that carried the limit cannot be reached from the error")
+	}
+	if errors.Is(err, ErrUnexpectedAnswer) {
+		t.Errorf("a rate limit is taken for an unexpected answer")
+	}
+	if got := len(f.seen()); got != 2 {
+		t.Errorf("%d requests were made, want 2: one wait of 40s fits in a minute, two do not", got)
+	}
+}
+
+func TestNoPatienceFailsARateLimitAtOnce(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}, WithRateLimitPatience(0))
+
+	_, err := c.Playtime(context.Background(), testSignIn())
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want a rate limit", err)
+	}
+	if len(f.seen()) != 1 || len(f.waited()) != 0 {
+		t.Errorf("%d requests and waits %v, want one request and no wait", len(f.seen()), f.waited())
+	}
+}
+
+func TestAContextThatEndsWhileWaitingOutALimit(t *testing.T) {
+	c, _ := newFake(t, func(w http.ResponseWriter, r request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	c.sleep = func(ctx context.Context, d time.Duration) error {
+		if d > 0 {
+			cancel()
+		}
+		return ctx.Err()
+	}
+
+	_, err := c.Playtime(ctx, testSignIn())
+	if !errors.Is(err, ErrRateLimited) || !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want both a rate limit and the context's error", err)
+	}
+}
+
+func TestEpicThatCannotBeReached(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {})
+	f.srv.Close()
+
+	_, err := c.Playtime(context.Background(), testSignIn())
+	if !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("err = %v, want unreachable", err)
+	}
+	var u *UnreachableError
+	if !errors.As(err, &u) || u.Service != ServiceLibrary {
+		t.Errorf("the error does not say which service: %#v", err)
+	}
+	if strings.Contains(err.Error(), "account-1") {
+		t.Errorf("the error holds the account id: %v", err)
+	}
+}
+
+func TestACancelledContextIsNotEpicBeingUnreachable(t *testing.T) {
+	c, _ := newFake(t, func(w http.ResponseWriter, r request) {
+		answer(w, http.StatusOK, `[]`)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	_, err := c.Playtime(ctx, testSignIn())
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnreachable) {
+		t.Errorf("err = %v, want the context's error and not unreachable", err)
+	}
+}
+
+func TestAnAnswerThatIsNotEpics(t *testing.T) {
+	tests := []struct {
+		name   string
+		handle func(w http.ResponseWriter, r request)
+		status int
+	}{
+		{
+			name: "a challenge page",
+			handle: func(w http.ResponseWriter, r request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("<html>Just a moment...</html>"))
+			},
+			status: http.StatusForbidden,
+		},
+		{
+			name: "JSON of another shape",
+			handle: func(w http.ResponseWriter, r request) {
+				answer(w, http.StatusOK, `{"data":"not an object"}`)
+			},
+			status: http.StatusOK,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newFake(t, tt.handle)
+			_, err := c.MyAccount(context.Background(), testSignIn())
+			if !errors.Is(err, ErrUnexpectedAnswer) {
+				t.Fatalf("err = %v, want an unexpected answer", err)
+			}
+			if errors.Is(err, ErrForbidden) || errors.Is(err, ErrSignInAgain) {
+				t.Errorf("a changed Epic is mistaken for a refusal: %v", err)
+			}
+			var e *Error
+			if !errors.As(err, &e) || e.Service != ServiceStore || e.Status != tt.status {
+				t.Errorf("the error does not say which service answered what: %#v", err)
+			}
+		})
+	}
+}
+
+func TestTheStatusesACallerTellsApart(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		code   string
+		want   error
+	}{
+		{"no access token", http.StatusUnauthorized, "errors.com.epicgames.common.authentication.authentication_failed", ErrUnauthorized},
+		{"somebody else's account", http.StatusForbidden, "errors.com.epicgames.common.missing_permission", ErrForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newFake(t, func(w http.ResponseWriter, r request) {
+				epicError(w, tt.status, tt.code, 1, "Sorry")
+			})
+			_, err := c.Playtime(context.Background(), testSignIn())
+			if !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+			if errors.Is(err, ErrUnexpectedAnswer) {
+				t.Errorf("Epic's own error is taken for an unexpected answer")
+			}
+		})
+	}
+}
+
+func TestRequestsAreSpacedByThePace(t *testing.T) {
+	p := &pacer{interval: time.Second}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if got := p.reserve(now); got != 0 {
+		t.Errorf("the first request waits %v", got)
+	}
+	if got := p.reserve(now); got != time.Second {
+		t.Errorf("a second request at the same moment waits %v, want 1s", got)
+	}
+	if got := p.reserve(now); got != 2*time.Second {
+		t.Errorf("a third waits %v, want 2s", got)
+	}
+	if got := p.reserve(now.Add(10 * time.Second)); got != 0 {
+		t.Errorf("a request long after waits %v", got)
+	}
+	p.hold(now.Add(40 * time.Second))
+	if got := p.reserve(now.Add(11 * time.Second)); got != 29*time.Second {
+		t.Errorf("a request during a hold waits %v, want 29s", got)
+	}
+}
+
+func TestTheStoreIsPacedApartFromTheOtherServices(t *testing.T) {
+	c, err := New(http.DefaultClient, WithPace(ServiceCatalog, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.pacers[ServiceStore].interval; got != time.Second {
+		t.Errorf("the store's pace is %v, want 1s", got)
+	}
+	if got := c.pacers[ServiceCatalog].interval; got != 0 {
+		t.Errorf("the catalog's pace is %v after WithPace(…, 0)", got)
+	}
+	if got := c.pacers[ServiceLibrary].interval; got != 150*time.Millisecond {
+		t.Errorf("the library's pace is %v, want 150ms", got)
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 0},
+		{"30", 30 * time.Second},
+		{"-5", 0},
+		{"Thu, 01 Jan 2026 12:01:00 GMT", time.Minute},
+		{"Thu, 01 Jan 2026 11:00:00 GMT", 0},
+		{"soon", 0},
+	}
+	for _, tt := range tests {
+		h := http.Header{}
+		if tt.value != "" {
+			h.Set("Retry-After", tt.value)
+		}
+		if got := retryAfter(h, now); got != tt.want {
+			t.Errorf("retryAfter(%q) = %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+// limitedThen answers the first n requests with limit and the rest with
+// body.
+func limitedThen(n int, limit func(w http.ResponseWriter), body string) http.Handler {
+	var seen atomic.Int64
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if seen.Add(1) <= int64(n) {
+			limit(w)
+			return
+		}
+		answer(w, http.StatusOK, body)
+	})
+}
+
+func equalDurations(a, b []time.Duration) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
