@@ -825,11 +825,20 @@ record at the level Friends, while nobody signed in still got the 403 kind.
 [validated 2026-12-28] A friend still gets a null `records` from the query above: that one
 answers the owner only. [validated 2026-12-28]
 
+With the level at Only Me, the owner still got the record, and nobody else got anything of the
+profile: a friend and nobody signed in alike got a null `playerProfile` and an entry in `errors`
+with `status` 403, whose `path` is `["PlayerProfile","playerProfile"]`, whose `message` ends
+`Request failed with status code 403` and whose `serviceResponse` is a JSON document in a string
+with a `message` saying the asker does not have access to that account's profile. The answer's
+own status is 200. So at this level the refusal is of the profile, not of `productAchievements`
+within it. [validated 2026-12-28]
+
 The profile itself has `epicAccountId`, `displayName`, `avatar` (`small`, `medium` and `large`,
 each the address of an image) and `privacy`, which has `accessLevel`. The name and avatar were
-given to another account whatever the level. `accessLevel` is given to the owner only: `privacy`
-was null when anyone else asked. The values seen are `PUBLIC`, `FRIENDS` and
-`FRIENDS_OF_FRIENDS`, the last being what a new account has. [validated 2026-12-28]
+given to another account at every level but Only Me, where a friend asking for them alone was
+refused the profile as above. `accessLevel` is given to the owner only: `privacy` was null when
+anyone else asked. The values seen are `PUBLIC`, `FRIENDS`, `FRIENDS_OF_FRIENDS`, the last being
+what a new account has, and `PRIVATE`, which is the level Only Me. [validated 2026-12-28]
 
 An account id that belongs to nobody gets a null `playerProfile` and an entry in `errors` with
 `status` 404, in an answer whose own status is 200. [validated 2026-12-28] A string that is no
@@ -1016,7 +1025,6 @@ What is still open, by what it would take to settle it.
 - **The wishlist.** What `order` and `isFirstTime` hold when they are not null, and what makes
   them so. The store's site was not seen to offer the player a way to put the wishlist in an
   order, so nothing the player can do there is known to fill them in.
-- **A profile only its player may see.** What `accessLevel` holds for the level Only Me.
 
 **Another account.** These need an account, or things on one, that the prototype did not have:
 
