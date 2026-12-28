@@ -111,8 +111,10 @@ type ReleaseInfo struct {
 type CustomAttribute struct {
 	Type  string `json:"type"`
 	Value string `json:"value"`
-	// ObjValue has been seen on offers only.
-	ObjValue string `json:"objValue,omitempty"`
+	// ObjValue is the JSON Epic sent, whatever its kind: usually a string,
+	// quotes included, and sometimes an object. It has been seen on offers
+	// only, and is empty when Epic sent none.
+	ObjValue json.RawMessage `json:"objValue,omitempty"`
 }
 
 // AgeGating is an age rating under one rating system.

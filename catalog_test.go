@@ -269,3 +269,31 @@ func TestOffersOfANamespaceWithNone(t *testing.T) {
 		t.Errorf("%d requests were made", len(f.seen()))
 	}
 }
+
+func TestOffersKeepObjValueAsEpicSentIt(t *testing.T) {
+	c, _ := newFake(t, func(w http.ResponseWriter, _ request) {
+		answer(w, http.StatusOK, `{"elements":[
+			{"id":"offer0","namespace":"ns","customAttributes":{
+				"contentNotes":{"type":"JSON","value":"{\"summary\":\"s\"}","objValue":{"summary":"s"}},
+				"plain":{"type":"STRING","value":"v"}}},
+			{"id":"offer1","namespace":"ns","customAttributes":{"a":{"type":"STRING","value":"v","objValue":"v"}}}
+			],"paging":{"start":0,"count":1000,"total":2}}`)
+	})
+
+	offers, err := c.Offers(context.Background(), testSignIn(), "ns", OfferParams{Country: "DK", Locale: "da"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offers) != 2 {
+		t.Fatalf("got %d offers, want 2", len(offers))
+	}
+	if got, want := string(offers[0].CustomAttributes["contentNotes"].ObjValue), `{"summary":"s"}`; got != want {
+		t.Errorf("an object objValue is %s, want %s", got, want)
+	}
+	if got, want := string(offers[1].CustomAttributes["a"].ObjValue), `"v"`; got != want {
+		t.Errorf("a string objValue is %s, want %s", got, want)
+	}
+	if got := offers[0].CustomAttributes["plain"].ObjValue; len(got) != 0 {
+		t.Errorf("an attribute without objValue has ObjValue %s, want none", got)
+	}
+}
