@@ -500,7 +500,7 @@ Seen over four namespaces: [validated 2026-12-27]
   `platformBlacklist`, lists that were always empty.
 - A `customAttributes` entry here has an `objValue` beside its `type` and `value`. It is usually
   a string, but not always: on an entry named `contentNotes`, of `type` `JSON`, `value` was a
-  string and `objValue` an object with one key, `summary`. [validated 2026-12-28]
+  string and `objValue` an object with one key, `summary`, holding a string. [validated 2026-12-28]
 - Every time, on offers as on catalog items, is written like `2026-01-02T15:04:05.678Z`.
 - `offerType` was one of `BASE_GAME`, `EDITION`, `DLC`, `ADD_ON`, `IN_GAME_PURCHASE` and
   `OTHERS`.

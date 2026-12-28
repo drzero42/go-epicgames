@@ -113,7 +113,7 @@ type CustomAttribute struct {
 	Value string `json:"value"`
 	// ObjValue is the JSON Epic sent, whatever its kind: usually a string,
 	// quotes included, and sometimes an object. It has been seen on offers
-	// only, and is empty when Epic sent none.
+	// only, and is empty when Epic's answer had no objValue.
 	ObjValue json.RawMessage `json:"objValue,omitempty"`
 }
 
