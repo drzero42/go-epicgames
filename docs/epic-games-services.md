@@ -112,8 +112,9 @@ still passed the check below, and the old refresh token was accepted four more t
 minutes 40 seconds after the first renewal. Each time Epic gave another new sign-in, and none of
 them ended the others: the sign-in from the first renewal could still be renewed afterwards.
 [validated 2026-12-27] The same old refresh token was accepted again 9 hours 55 minutes after
-the first renewal, by which time it had been renewed from five times. [validated 2026-12-28]
-Whether it ends later still, short of its own expiry, is [not yet known](#not-yet-known).
+the first renewal, by which time it had been renewed from five times, and again 23 hours 25
+minutes after the first renewal. [validated 2026-12-28] Whether it ends later still, short of
+its own expiry, is [not yet known](#not-yet-known).
 
 So renewing twice from one stored sign-in is not refused, and leaves two sign-ins alive. A
 caller should still store the renewed sign-in before doing anything else with it, so that the
@@ -122,7 +123,9 @@ newest one is the one kept.
 Using a refresh token again seems to lengthen the life of the access token it came with. For a
 sign-in whose refresh token had been used again 9 hours 52 minutes after the sign-in was made,
 [the check](#checking-a-sign-in) gave the old access token an `expires_at` 9 hours 52 minutes
-later than the `expires_at` the sign-in itself holds. [validated 2026-12-28] So the `expires_at`
+later than the `expires_at` the sign-in itself holds. [validated 2026-12-28] Each use moves it
+again: checked just after the refresh token was used 23 hours 26 minutes after the sign-in was
+made, the old access token had a whole 36 hours left. [validated 2026-12-28] So the `expires_at`
 a caller has stored can be earlier than the one Epic goes by. Whether the token works that long
 is [not yet known](#not-yet-known).
 
@@ -142,7 +145,13 @@ details are `token` (the access token itself), `session_id`, `account_id`, `disp
 ### A refused sign-in
 
 Epic reports a failure as a JSON document with an `errorCode`, an `errorMessage` and a
-`numericErrorCode`. [validated 2026-12-27] The ones that matter:
+`numericErrorCode`. [validated 2026-12-27] The document also has `originatingService`, the
+service that refused, such as `com.epicgames.account.public`, `com.epicgames.catalog.public` or
+`library-service`, and `intent`, which was `prod` on all but one answer. Most have
+`messageVars`, a list; the catalog's `errors.com.epicgames.common.not_found` had none. A
+refusal from the token address has two fields more: `error`, which was `invalid_grant` for a
+wrong code and for a wrong refresh token alike, and `error_description`, the same text as
+`errorMessage`. [validated 2026-12-28] The ones that matter:
 
 - `errors.com.epicgames.account.oauth.authorization_code_not_found`, with status 400 and numeric
   code 18059: the authorization code is not one Epic knows. A made-up code gets this answer.
@@ -461,6 +470,10 @@ namespace, is left out of the answer without an error: the answer is still 200, 
 none of the ids is known. [validated 2026-12-27] So an item missing from the answer is how the
 client learns the catalog does not have it.
 
+One item can also be asked for by itself, at
+`…/catalog/api/shared/namespace/<namespace>/items/<catalog item id>`: the answer is the item,
+not an object keyed by its id. [validated 2026-12-28]
+
 The catalog answers 403 for an item in a `PRIVATE` sandbox.
 
 ### Offers
@@ -505,9 +518,47 @@ Seen over four namespaces: [validated 2026-12-27]
 - `offerType` was one of `BASE_GAME`, `EDITION`, `DLC`, `ADD_ON`, `IN_GAME_PURCHASE` and
   `OTHERS`.
 - `items` lists what the offer grants. Every item seen there was of the `audience` kind, and an
-  offer had one or two.
+  offer had one or two. Over 32 namespaces that did not hold: an offer had up to 13 items, and
+  about one item in sixteen was not an `audience` item, nearly all of them in one namespace,
+  where they were bundles, in-game things and, twice, the game's own catalog item.
+  [validated 2026-12-28]
+- An entry of `items` is a whole catalog item, with the fields [the items call](#items) gives.
+  It can have four fields more. `nsMajorItems` is a list of strings, each a namespace and a
+  catalog item id with a colon between; what it named was other `audience` items and items the
+  library did not hold, often in another namespace, and never a game the library held.
+  `nsDependsOnDlcItems` is a list that was always empty. `entitlementStartDate` and
+  `entitlementEndDate` are times, on a few items; the end was always null.
+  [validated 2026-12-28]
 - Not everything listed is on sale to the public: some offers are hidden by their categories or
   are for code redemption only, and some are the developer's own.
+
+The list takes `itemId=<catalog item id>`: only the offers that have that item in `items`. An
+`audience` item of a game's offer gave that one offer, a made-up id gave none, and `total`
+counts what is left. [validated 2026-12-28] So one request says which offers an
+[entitlement](#entitlements) belongs to.
+
+### From an offer to what the library holds
+
+Nothing leads from a base game's offer to the game in the library but the namespace they share.
+[validated 2026-12-28] What was tried:
+
+- **The offer's `items`.** Asked for the offers that have a game's own catalog item
+  (`itemId`), the catalog gave none. Over 782 offers in 32 namespaces, no offer of type
+  `BASE_GAME` or `EDITION` named a catalog item the library held, in `items` or anywhere else
+  in the offer. The two exceptions were offers of another type in one namespace, whose item was
+  the game itself.
+- **The `audience` item.** Asked of the catalog with the main game details, a base game's
+  `audience` item has no `mainGameItem`.
+- **The store.** `Catalog.catalogOffer` gives the same `items`, and its other fields (see
+  [prices from the store](#prices-from-the-store)) name pages of the store, not catalog items.
+
+For a DLC there is a way, through the game. The `audience` item a DLC's offer grants can have
+the game as its `mainGameItem`, in the offers list as in the items call, and the game's
+`dlcItemList` then holds that `audience` item. [validated 2026-12-28] So a game's `dlcItemList`,
+asked of the offers list one `itemId` at a time, gives the offers of its DLC. It does not hold
+for every DLC: of 608 offers of type `DLC` or `ADD_ON`, 48 had an item with a main game. And it
+leads to the game, not to the DLC as the library holds it: an owned DLC and the offer that sells
+it are still matched only by namespace and title.
 
 ### Prices
 
@@ -558,7 +609,12 @@ The offer also has these fields: `id`, `namespace`, `title`, `description`, `lon
 `offerType`, `status`, `effectiveDate`, `expiryDate`, `releaseDate`, `isCodeRedemptionOnly`,
 `productSlug`, `urlSlug`, `url`, `developer`, `seller` (`id`, `name`), `keyImages` (`type`,
 `url`), `items` (`id`, `namespace`), `categories` (`path`), `tags` (`id`, `name`) and
-`customAttributes` (`key`, `value`). [validated 2026-12-28] The offer has more fields than
+`customAttributes` (`key`, `value`). [validated 2026-12-28] An entry of `items` also has `title`,
+`categories` (`path`), `releaseInfo` (`appId`) and `mainGameItem` (`id`). The offer also has
+`offerMappings`, the store pages that show it, each with `pageSlug` and `pageType`: a base game
+had one of type `productHome`, a DLC one of type `offer`. `catalogNs` has `mappings`, the same
+for every page of the namespace. `linkedOfferId`, `linkedOfferNs` and `linkedOffer` (an offer)
+were null on both. [validated 2026-12-28] The offer has more fields than
 these: the service does not list them, so each was found by asking for it.
 
 ## Achievements
@@ -882,26 +938,27 @@ able to tell "Epic changed" from "the player must sign in again".
 For the prototype to settle:
 
 - **Renewal.** Whether a refresh token that has been renewed from ends at some point before its
-  own expiry. It had not after 9 hours 55 minutes. And whether an access token works until the
+  own expiry. It had not after 23 hours 25 minutes. And whether an access token works until the
   `expires_at` it came with or the later one the check gives after its refresh token was used
   again.
 - **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good,
   and whether an expired token and a revoked one look the same.
 - **A PRIVATE id among several.** What `bulk/items` answers when one of several ids is in a
   `PRIVATE` sandbox.
-- **From an offer to catalog items.** An offer lists `audience` items, not the game or DLC items
-  the library and `dlcItemList` use. Whether anything connects the two kinds. The catalog item's
-  `offers` in the store's library answer did not: it was almost always empty.
+- **From an offer to an owned DLC.** [A DLC's offer leads to its
+  game](#from-an-offer-to-what-the-library-holds), not to the DLC item the library holds.
+  Whether anything connects those two.
 - **Unusual library records.** `ue`, `PRIVATE` and records without an `appName` need an account
   that has them.
 - **A player's achievement record.** What a partly done achievement and an award look like.
 - **Profiles and friends.** Whether a friend of a friend is given the record at the level that
   names them, and what `accessLevel` holds for the level Only Me.
 - **The wishlist.** What `order` and `isFirstTime` hold when they are not null.
-- **Every field.** What the catalog, the library lists and the achievement queries return beyond
-  what this page lists, what else the GraphQL fields `Launcher`, `Library` and `Account` hold
-  beyond the fields found, and the fields of an `ageGatings` entry in the store's library
-  answer.
+- **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
+  queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
+  the fields found can only be found by asking for each, and the fields of an `ageGatings`
+  entry in the store's library answer were not found. The other services send whole documents,
+  and every field in every answer kept from them is on this page. [validated 2026-12-28]
 - **Getting an authorization code.** The address was used by hand, in a browser, and gave
   working codes; the prototype has not seen its answer, nor how long a code lasts.
 - **Limits in numbers.** Where the limits are for requests sent several at a time, what Epic
