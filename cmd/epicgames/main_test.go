@@ -50,6 +50,12 @@ func newFakeEpic(t *testing.T) *fakeEpic {
 			io.WriteString(w, `{"records":[{"namespace":"ns1","catalogItemId":"item1","appName":"app1","acquisitionDate":"2026-01-02T15:04:05.678Z"}],
 				"responseMetadata":{"stateToken":"st"}}`)
 		case "/graphql":
+			if strings.Contains(string(body), "catalogOffer") {
+				io.WriteString(w, `{"data":{"Catalog":{"n0":{"id":"here","namespace":"ns","price":{"totalPrice":{"originalPrice":5900,
+					"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}},"n1":null}},
+					"errors":[{"message":"Request failed with status code 404","path":["Catalog","n1"],"status":404}]}`)
+				return
+			}
 			io.WriteString(w, `{"data":{"Achievement":{"n0":{"productId":"p","sandboxId":"ns1","totalAchievements":3,"totalProductXP":30,"achievementSets":[]}}}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -185,6 +191,35 @@ func TestAnonymousNeedsNoSignIn(t *testing.T) {
 	}
 	if f.tokens[0] != "" {
 		t.Errorf("an Authorization header was sent: %q", f.tokens[0])
+	}
+}
+
+func TestPricesListsWhatEpicAnsweredInTheOrderAsked(t *testing.T) {
+	f := newFakeEpic(t)
+	code, stdout, stderr := f.invoke(t, filepath.Join(t.TempDir(), "none.json"), "", "-anonymous", "prices", "-country", "DK", "ns/here", "ns/gone")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var got []struct {
+		ID    string
+		Offer *struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("printed %s: %v", stdout, err)
+	}
+	if len(got) != 2 || got[0].ID != "here" || got[0].Offer == nil || got[1].ID != "gone" || got[1].Offer != nil {
+		t.Errorf("printed %s, want the offer Epic has and null for the one it does not", stdout)
+	}
+}
+
+func TestAnonymousIsRefusedForWhatNeedsASignIn(t *testing.T) {
+	f := newFakeEpic(t)
+	code, _, stderr := f.invoke(t, filepath.Join(t.TempDir(), "none.json"), "", "-anonymous", "library")
+	if code != 1 || !strings.Contains(stderr, "needs a sign-in") {
+		t.Errorf("exit %d: %s", code, stderr)
+	}
+	if len(f.tokens) != 0 {
+		t.Errorf("Epic was asked though the call needs a sign-in")
 	}
 }
 

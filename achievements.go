@@ -116,10 +116,14 @@ func (w *wireGameAchievements) game() *GameAchievements {
 // game has and how they are divided into sets, without the achievements
 // themselves. It needs no sign-in.
 //
-// The answer has a key for every namespace asked for. The value is nil for
-// a game without achievements, and for a namespace that belongs to nothing:
-// Epic answers the two alike. Sixty games go in a request; when a request
-// fails, the games of the requests before it are returned with the error.
+// The answer has a key for every namespace Epic answered for. The value is
+// nil for a game without achievements, and for a namespace that belongs to
+// nothing: Epic answers the two alike. Sixty games go in a request.
+//
+// When Epic fails for some of the games, those have no key, the rest are
+// returned, and the error holds what Epic said about each failure. When a
+// request fails whole, the games of the requests before it are returned
+// with the error.
 func (c *Client) AchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string]*GameAchievements, error) {
 	// Epic wants a locale with every request for a game's achievements.
 	// The totals hold no text, so which one is sent makes no difference.
@@ -145,28 +149,13 @@ func (c *Client) gameAchievements(ctx context.Context, s SignIn, name, locale st
 		args:      func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
 		selection: selection,
 	}
-	perRequest := q.fit()
 	games := make(map[string]*GameAchievements, len(namespaces))
-	for len(namespaces) > 0 {
-		batch := namespaces[:min(len(namespaces), perRequest)]
-		namespaces = namespaces[len(batch):]
-
-		query := q.query(len(batch))
-		variables := map[string]any{"l": locale}
-		for i, ns := range batch {
-			variables[fmt.Sprintf("s%d", i)] = ns
-		}
-		var data struct {
-			Achievement map[string]*wireGameAchievements `json:"Achievement"`
-		}
-		if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
-			return games, err
-		}
-		for i, ns := range batch {
-			games[ns] = data.Achievement[alias(i)].game()
-		}
-	}
-	return games, nil
+	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"l": locale},
+		func(variables map[string]any, alias, thing int) {
+			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
+		},
+		func(thing int, w *wireGameAchievements) { games[namespaces[thing]] = w.game() })
+	return games, err
 }
 
 // PlayerRecord is a player's progress in one game's achievements.
@@ -252,14 +241,17 @@ func (w wirePlayerRecord) record() PlayerRecord {
 // namespace's game without the achievements themselves: how many are
 // unlocked, the XP earned, the same per set, and the awards held.
 //
-// The answer has a key for every namespace asked for. The value is nil
-// where the player has no record, which says nothing about whether the game
-// was played; a failure to ask is an error instead. Some fifty games go in
-// a request; when a request fails, the games of the requests before it are
-// returned with the error.
+// The answer has a key for every namespace Epic answered for. The value is
+// nil where the player has no record, which says nothing about whether
+// the game was played. Some fifty games go in a request.
+//
+// When Epic fails for some of the games, those have no key, the rest are
+// returned, and the error holds what Epic said about each failure. When a
+// request fails whole, the games of the requests before it are returned
+// with the error.
 //
 // Epic gives a record to the player it belongs to only. Another player's is
-// read with [Client.ProfileAchievements].
+// read with [Client.ProfileAchievementTotals].
 func (c *Client) PlayerAchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
 	return c.playerRecords(ctx, s, "player achievement totals", namespaces, playerTotalsSelection)
 }
@@ -271,46 +263,38 @@ func (c *Client) PlayerAchievements(ctx context.Context, s SignIn, namespaces []
 	return c.playerRecords(ctx, s, "player achievements", namespaces, playerListSelection)
 }
 
+// wirePlayerRecords is what Epic answers for one game: the player's records
+// in it.
+type wirePlayerRecords struct {
+	Records []wirePlayerRecord `json:"records"`
+}
+
 func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, namespaces []string, selection string) (map[string][]PlayerRecord, error) {
+	if err := signedIn(s, name); err != nil {
+		return nil, err
+	}
 	q := aliased{
 		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox", shared: "$a: String!",
 		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
 		args:      func(i int) string { return fmt.Sprintf("epicAccountId: $a, sandboxId: $s%d", i) },
 		selection: "records { " + selection + " }",
 	}
-	perRequest := q.fit()
 	records := make(map[string][]PlayerRecord, len(namespaces))
-	for len(namespaces) > 0 {
-		batch := namespaces[:min(len(namespaces), perRequest)]
-		namespaces = namespaces[len(batch):]
-
-		query := q.query(len(batch))
-		variables := map[string]any{"a": s.AccountID}
-		for i, ns := range batch {
-			variables[fmt.Sprintf("s%d", i)] = ns
-		}
-		var data struct {
-			PlayerAchievement map[string]struct {
-				Records []wirePlayerRecord `json:"records"`
-			} `json:"PlayerAchievement"`
-		}
-		if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
-			return records, err
-		}
-		for i, ns := range batch {
-			wire := data.PlayerAchievement[alias(i)].Records
-			if wire == nil {
-				records[ns] = nil
-				continue
+	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"a": s.AccountID},
+		func(variables map[string]any, alias, thing int) {
+			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
+		},
+		func(thing int, w *wirePlayerRecords) {
+			var recs []PlayerRecord
+			if w != nil && w.Records != nil {
+				recs = make([]PlayerRecord, len(w.Records))
+				for i, r := range w.Records {
+					recs[i] = r.record()
+				}
 			}
-			recs := make([]PlayerRecord, len(wire))
-			for j, w := range wire {
-				recs[j] = w.record()
-			}
-			records[ns] = recs
-		}
-	}
-	return records, nil
+			records[namespaces[thing]] = recs
+		})
+	return records, err
 }
 
 // Profile is a player's profile in the store.
@@ -373,26 +357,36 @@ type ProfileAchievements struct {
 	Message string
 }
 
-// ProfileAchievements reads any player's progress in one game, which is how
-// another player's achievements are read. Whether Epic gives the record
-// depends on the privacy level the player has chosen and on who asks: see
-// [ProfileAchievements].
+// ProfileAchievementTotals reads any player's progress in one game without
+// the achievements themselves, which is how another player's progress is
+// read. Whether Epic gives the record depends on the privacy level the
+// player has chosen and on who asks: see [ProfileAchievements]. Without a
+// sign-in the asker is nobody the player knows.
 //
 // The game is named by the ProductID of its [GameAchievements], not by its
 // namespace. An account id that belongs to nobody fails with an error that
 // is [ErrNotFound].
+func (c *Client) ProfileAchievementTotals(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
+	return c.profileAchievements(ctx, s, "profile achievement totals", accountID, productID, playerTotalsSelection)
+}
+
+// ProfileAchievements reads any player's progress in one game, as
+// [Client.ProfileAchievementTotals] does, with every achievement the player
+// has unlocked and when.
 func (c *Client) ProfileAchievements(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
-	const name = "profile achievements"
-	const query = "query ($id: String!, $pid: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
-		"productAchievements(productId: $pid) { __typename ... on ServiceError { message } " +
-		"... on PlayerProductAchievementsResponseSuccess { data { " + playerListSelection + " } } } } } }"
+	return c.profileAchievements(ctx, s, "profile achievements", accountID, productID, playerListSelection)
+}
+
+func (c *Client) profileAchievements(ctx context.Context, s SignIn, name, accountID, productID, selection string) (ProfileAchievements, error) {
+	query := "query ($id: String!, $pid: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
+		"productAchievements(productId: $pid) { ... on ServiceError { message } " +
+		"... on PlayerProductAchievementsResponseSuccess { data { " + selection + " } } } } } }"
 	var data struct {
 		PlayerProfile struct {
 			PlayerProfile *struct {
 				ProductAchievements *struct {
-					Typename string            `json:"__typename"`
-					Message  string            `json:"message"`
-					Data     *wirePlayerRecord `json:"data"`
+					Message string            `json:"message"`
+					Data    *wirePlayerRecord `json:"data"`
 				} `json:"productAchievements"`
 			} `json:"playerProfile"`
 		} `json:"PlayerProfile"`

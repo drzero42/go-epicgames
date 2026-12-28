@@ -107,11 +107,14 @@ const (
 // "US": this is where a sale shows. Each offer comes with its ID, its
 // Namespace and its Price, and nothing else. It needs no sign-in.
 //
-// The answer has an entry for each offer asked for, in the order asked; an
-// entry is nil where Epic has no such offer. Some fifty offers go in a
-// request; when a request fails, the entries of the requests before it are
-// returned with the error.
-func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) ([]*StoreOffer, error) {
+// The answer has a key for every offer Epic answered for. The value is nil
+// where Epic says it has no such offer. Some fifty offers go in a request.
+//
+// When Epic fails for some of the offers, those have no key, the rest are
+// returned, and the error holds what Epic said about each failure. When a
+// request fails whole, the offers of the requests before it are returned
+// with the error.
+func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
 	return c.storeOffers(ctx, s, "store prices", country, offers, "id namespace "+storePriceSelection)
 }
 
@@ -120,7 +123,7 @@ func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offe
 // country is empty. It needs no sign-in.
 //
 // The answer is as [Client.StorePrices] gives it.
-func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) ([]*StoreOffer, error) {
+func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
 	selection := storeOfferSelection
 	if country != "" {
 		selection += " " + storePriceSelection
@@ -128,43 +131,27 @@ func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offe
 	return c.storeOffers(ctx, s, "store offers", country, offers, selection)
 }
 
-func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string, refs []OfferRef, selection string) ([]*StoreOffer, error) {
+func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string, refs []OfferRef, selection string) (map[OfferRef]*StoreOffer, error) {
 	q := aliased{
 		top: "Catalog", field: "catalogOffer",
 		decl:      func(i int) string { return fmt.Sprintf("$ns%d: String!, $id%d: String!", i, i) },
 		args:      func(i int) string { return fmt.Sprintf("namespace: $ns%d, id: $id%d", i, i) },
 		selection: selection,
+		missing:   true,
 	}
+	shared := map[string]any{}
 	if country != "" {
 		q.shared = "$c: String!"
+		shared["c"] = country
 	}
-	perRequest := q.fit()
-	offers := make([]*StoreOffer, 0, len(refs))
-	for len(refs) > 0 {
-		batch := refs[:min(len(refs), perRequest)]
-		refs = refs[len(batch):]
-
-		variables := map[string]any{}
-		if country != "" {
-			variables["c"] = country
-		}
-		for i, ref := range batch {
-			variables[fmt.Sprintf("ns%d", i)] = ref.Namespace
-			variables[fmt.Sprintf("id%d", i)] = ref.ID
-		}
-		var data struct {
-			Catalog map[string]*StoreOffer `json:"Catalog"`
-		}
-		// An offer Epic does not have is null in the answer, with an error
-		// beside it that says so: that is an answer, not a failure.
-		if err := c.graphql(ctx, s, name, q.query(len(batch)), variables, &data); err != nil && !onlyMissing(err) {
-			return offers, err
-		}
-		for i := range batch {
-			offers = append(offers, data.Catalog[alias(i)])
-		}
-	}
-	return offers, nil
+	offers := make(map[OfferRef]*StoreOffer, len(refs))
+	err := askEach(ctx, c, s, name, q, len(refs), shared,
+		func(variables map[string]any, alias, thing int) {
+			variables[fmt.Sprintf("ns%d", alias)] = refs[thing].Namespace
+			variables[fmt.Sprintf("id%d", alias)] = refs[thing].ID
+		},
+		func(thing int, offer *StoreOffer) { offers[refs[thing]] = offer })
+	return offers, err
 }
 
 // WishlistItem is one offer the player has put on the wishlist.
@@ -180,22 +167,46 @@ type WishlistItem struct {
 	// Epic sends them.
 	Order       json.RawMessage `json:"order"`
 	IsFirstTime json.RawMessage `json:"isFirstTime"`
-	Offer       *StoreOffer     `json:"offer"`
+	// Offer is nil unless asked for.
+	Offer *StoreOffer `json:"offer,omitempty"`
 }
 
-// Wishlist reads the signed-in player's wishlist, each entry with its offer
-// and, when country is not empty, what the offer costs there now. An
-// account with nothing on its wishlist gets an empty list.
-func (c *Client) Wishlist(ctx context.Context, s SignIn, country string) ([]WishlistItem, error) {
-	decl, selection := "", storeOfferSelection
+// WishlistParams says what the wishlist is asked for. The zero value asks
+// for the entries alone.
+type WishlistParams struct {
+	// Offers asks for each entry's offer, with the fields a [StoreOffer]
+	// has.
+	Offers bool
+	// Country asks for what each entry's offer costs now in that country.
+	// Without Offers, the offer comes with its ID, its Namespace and its
+	// Price, and nothing else.
+	Country string
+}
+
+// Wishlist reads the signed-in player's wishlist. An account with nothing
+// on its wishlist gets an empty list.
+func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
+	const name = "wishlist"
+	if err := signedIn(s, name); err != nil {
+		return nil, err
+	}
+	decl, offer := "", ""
 	variables := map[string]any{}
-	if country != "" {
+	if p.Offers {
+		offer = storeOfferSelection
+	} else if p.Country != "" {
+		offer = "id namespace"
+	}
+	if p.Country != "" {
 		decl = "($c: String!) "
-		selection += " " + storePriceSelection
-		variables["c"] = country
+		offer += " " + storePriceSelection
+		variables["c"] = p.Country
+	}
+	if offer != "" {
+		offer = " offer { " + offer + " }"
 	}
 	query := "query " + decl + "{ Wishlist { wishlistItems { elements { " +
-		"id offerId namespace created updated order isFirstTime offer { " + selection + " } } } } }"
+		"id offerId namespace created updated order isFirstTime" + offer + " } } } }"
 	var data struct {
 		Wishlist struct {
 			WishlistItems struct {
@@ -203,7 +214,7 @@ func (c *Client) Wishlist(ctx context.Context, s SignIn, country string) ([]Wish
 			} `json:"wishlistItems"`
 		} `json:"Wishlist"`
 	}
-	if err := c.graphql(ctx, s, "wishlist", query, variables, &data); err != nil {
+	if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
 		return nil, err
 	}
 	return data.Wishlist.WishlistItems.Elements, nil
@@ -355,6 +366,10 @@ const storeCatalogItemSelection = "id namespace title description longDescriptio
 // some records' catalog items: the page is then returned with the error,
 // and those records have no CatalogItem.
 func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, error) {
+	const name = "store library"
+	if err := signedIn(s, name); err != nil {
+		return StoreLibraryPage{}, err
+	}
 	selection := "namespace catalogItemId appName productId sandboxName sandboxType recordType " +
 		"acquisitionDate availableDate dependencies { namespace catalogItemId }"
 	if p.CatalogItem {
@@ -395,7 +410,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 			} `json:"libraryItems"`
 		} `json:"Library"`
 	}
-	err := c.graphql(ctx, s, "store library", query, variables, &data)
+	err := c.graphql(ctx, s, name, query, variables, &data)
 	items := data.Library.LibraryItems
 	page := StoreLibraryPage{
 		Records:    make([]StoreLibraryRecord, len(items.Records)),
@@ -415,20 +430,14 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 // achievements, in a handful of requests where [Client.CatalogItems] needs
 // one per namespace.
 //
-// When a page fails, the records fetched so far are returned with the
-// error, those of the failed page included if Epic sent any.
+// The store can send a page with errors beside it, when it failed to get
+// some records' catalog items. The reading goes on past such a page: every
+// record is returned, those ones without a CatalogItem, and the error holds
+// what Epic said about each failure. When a page fails whole, the records
+// of the pages before it are returned with the error.
 func (c *Client) StoreLibrary(ctx context.Context, s SignIn, p StoreLibraryParams) ([]StoreLibraryRecord, error) {
-	var all []StoreLibraryRecord
-	cursor := ""
-	for {
+	return follow(ServiceStore, "store library", func(cursor string) ([]StoreLibraryRecord, string, error) {
 		page, err := c.StoreLibraryPage(ctx, s, p, cursor)
-		all = append(all, page.Records...)
-		if err != nil {
-			return all, err
-		}
-		if page.NextCursor == "" {
-			return all, nil
-		}
-		cursor = page.NextCursor
-	}
+		return page.Records, page.NextCursor, err
+	})
 }

@@ -14,7 +14,9 @@ import (
 // every call; its JSON form is Epic's own, so it can be stored by marshalling
 // it and read back by unmarshalling.
 //
-// The zero SignIn is no sign-in: a call given it is made without one.
+// The zero SignIn is no sign-in. A call that needs none, and says so, can be
+// given it; any other call given it fails with an error that is
+// [ErrUnauthorized], without asking Epic.
 type SignIn struct {
 	// AccessToken is sent with every call. It works until ExpiresAt.
 	AccessToken string    `json:"access_token"`
@@ -89,8 +91,12 @@ func (c *Client) SignIn(ctx context.Context, code string) (SignIn, error) {
 //
 // Epic does not end the old sign-in when it renews one, so renewing twice
 // from one stored sign-in is not refused. A refresh token Epic no longer
-// accepts fails with an error that is [ErrSignInAgain].
+// accepts fails with an error that is [ErrSignInAgain], and so does a sign-in
+// without one, which is not sent to Epic.
 func (c *Client) Renew(ctx context.Context, s SignIn) (SignIn, error) {
+	if s.RefreshToken == "" {
+		return SignIn{}, &notSentError{call: "renew the sign-in", why: "the sign-in has no refresh token", kind: ErrSignInAgain}
+	}
 	return c.token(ctx, "renew the sign-in", url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {s.RefreshToken},
@@ -162,10 +168,14 @@ type Verification struct {
 // Verify asks Epic whether the sign-in's access token is good, and what it
 // is for.
 func (c *Client) Verify(ctx context.Context, s SignIn) (Verification, error) {
+	const name = "check the sign-in"
+	if err := signedIn(s, name); err != nil {
+		return Verification{}, err
+	}
 	var v Verification
 	err := c.getJSON(ctx, call{
 		service: ServiceAccount,
-		name:    "check the sign-in",
+		name:    name,
 		url:     c.endpoints.Account + "/account/api/oauth/verify",
 		auth:    bearer(s),
 	}, &v)
@@ -174,3 +184,26 @@ func (c *Client) Verify(ctx context.Context, s SignIn) (Verification, error) {
 	}
 	return v, nil
 }
+
+// signedIn fails a call that needs a sign-in when it is given one without an
+// access token, such as the zero SignIn. Epic refuses such a call or, worse,
+// answers it with nothing, so it is not sent.
+func signedIn(s SignIn, name string) error {
+	if s.AccessToken != "" {
+		return nil
+	}
+	return &notSentError{call: name, why: "it needs a sign-in and was given none", kind: ErrUnauthorized}
+}
+
+// notSentError is a call the client did not send to Epic, because the
+// sign-in it was given cannot work. It is of the kind Epic's own refusal
+// would have been.
+type notSentError struct {
+	call, why string
+	kind      Sentinel
+}
+
+func (e *notSentError) Error() string { return "epicgames: " + e.call + ": not sent to Epic: " + e.why }
+
+// Is reports whether target is the kind of refusal the call would have met.
+func (e *notSentError) Is(target error) bool { return target == e.kind }

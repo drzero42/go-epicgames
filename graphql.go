@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 )
 
 // graphql sends one query to the store's GraphQL service and decodes the
 // data of the answer into data. An answer with errors is an [*Error]; data
-// is still filled with whatever came beside them.
+// is still filled with whatever came beside them. An answer with neither is
+// an error too.
 func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, variables map[string]any, data any) error {
 	if variables == nil {
 		variables = map[string]any{}
@@ -43,7 +45,8 @@ func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, vari
 	if err := decode(r, answer, &doc); err != nil {
 		return err
 	}
-	if len(doc.Data) > 0 && string(doc.Data) != "null" {
+	hasData := len(doc.Data) > 0 && string(doc.Data) != "null"
+	if hasData {
 		if err := decode(r, doc.Data, data); err != nil {
 			return err
 		}
@@ -51,7 +54,37 @@ func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, vari
 	if len(doc.Errors) > 0 {
 		return &Error{Service: r.service, Call: r.name, Status: http.StatusOK, GraphQL: doc.Errors}
 	}
+	if !hasData {
+		return &Error{Service: r.service, Call: r.name, Status: http.StatusOK,
+			Err: errors.New("the answer has neither data nor errors")}
+	}
 	return nil
+}
+
+// beside returns err as the answer it is when the store sent errors in an
+// answer of status 200, which is how it answers when part of what was asked
+// for failed: the rest is in the data. It returns nil for any other error.
+func beside(err error) *Error {
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusOK && len(e.GraphQL) > 0 {
+		return e
+	}
+	return nil
+}
+
+// storeFailures is the error of a call to the store that went on past
+// failures: the entries Epic sent for the parts that failed, in one
+// [*Error], together with last, the error that ended the call, if one did.
+// It is nil when there is neither.
+func storeFailures(name string, failed []GraphQLError, last error) error {
+	if len(failed) == 0 {
+		return last
+	}
+	e := &Error{Service: ServiceStore, Call: name, Status: http.StatusOK, GraphQL: failed}
+	if last == nil {
+		return e
+	}
+	return errors.Join(e, last)
 }
 
 // What the store accepts in one request. A field may be asked for at most
@@ -78,6 +111,10 @@ type aliased struct {
 	decl, args func(i int) string
 	// selection is what is asked for of each.
 	selection string
+	// missing says that the store answers null for a thing it does not
+	// have, with an error of status 404 beside it. That is an answer, not a
+	// failure.
+	missing bool
 }
 
 // query writes the query for n aliases.
@@ -138,19 +175,110 @@ func countTokens(query string) int {
 	return n
 }
 
-// onlyMissing reports whether err is an answer whose every error says that
-// one aliased field was not found. The store answers so when one of several
-// things asked for does not exist, and gives null for it and the rest as
-// usual.
-func onlyMissing(err error) bool {
-	var e *Error
-	if !errors.As(err, &e) || e.Status != http.StatusOK || len(e.GraphQL) == 0 {
-		return false
+// aliasOf returns the alias an error is about: the second step of a path
+// that starts at top.
+func aliasOf(g GraphQLError, top string) (string, bool) {
+	if len(g.Path) < 2 || g.Path[0] != top {
+		return "", false
 	}
-	for _, g := range e.GraphQL {
-		if g.Status != http.StatusNotFound || len(g.Path) != 2 {
-			return false
+	a, ok := g.Path[1].(string)
+	return a, ok
+}
+
+// askEach asks q of n things, as many a request as fit, and hands each
+// answer to keep: nil where Epic answered null. set puts the variables of
+// one thing, asked under one alias, into a request's variables, which start
+// as shared.
+//
+// When the store answers a request with data and errors both, the things
+// the errors are about are not kept, the rest are, and the asking goes on.
+// The error returned at the end holds those errors. A request that fails
+// whole ends the asking.
+func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q aliased, n int,
+	shared map[string]any, set func(variables map[string]any, alias, thing int), keep func(thing int, answer *T),
+) error {
+	perRequest := q.fit()
+	var failed []GraphQLError
+	for start := 0; start < n; start += perRequest {
+		size := min(n-start, perRequest)
+		variables := maps.Clone(shared)
+		if variables == nil {
+			variables = map[string]any{}
+		}
+		for a := range size {
+			set(variables, a, start+a)
+		}
+		var data map[string]map[string]*T
+		err := c.graphql(ctx, s, name, q.query(size), variables, &data)
+		answers := data[q.top]
+		partly := beside(err)
+		if err != nil && (partly == nil || answers == nil) {
+			return storeFailures(name, failed, err)
+		}
+
+		bad := map[string]bool{}
+		if partly != nil {
+			for _, g := range partly.GraphQL {
+				a, ok := aliasOf(g, q.top)
+				if ok && q.missing && g.Status == http.StatusNotFound && len(g.Path) == 2 {
+					continue
+				}
+				if ok {
+					bad[a] = true
+				}
+				failed = append(failed, g)
+			}
+		}
+		lost := 0
+		for a := range size {
+			answer, ok := answers[alias(a)]
+			switch {
+			case bad[alias(a)]:
+			case ok:
+				keep(start+a, answer)
+			default:
+				lost++
+			}
+		}
+		if lost > 0 {
+			return storeFailures(name, failed, &Error{Service: ServiceStore, Call: name, Status: http.StatusOK,
+				Err: fmt.Errorf("the answer leaves out %d of the %d things asked for, without an error for them", lost, size)})
 		}
 	}
-	return true
+	return storeFailures(name, failed, nil)
+}
+
+// follow reads a list page by page. page reads the page a cursor leads to,
+// the first for the empty cursor, and returns its records and the cursor of
+// the page after it, empty on the last.
+//
+// A page the store sends with errors beside it is kept and the reading goes
+// on; the error returned at the end holds those errors. Any other failure
+// ends the reading, and so does a cursor Epic has given before, which would
+// never end. What was read is returned either way.
+func follow[T any](service Service, name string, page func(cursor string) ([]T, string, error)) ([]T, error) {
+	var all []T
+	var failed []GraphQLError
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		records, next, err := page(cursor)
+		all = append(all, records...)
+		if err != nil {
+			partly := beside(err)
+			if partly == nil || len(records) == 0 {
+				return all, storeFailures(name, failed, err)
+			}
+			failed = append(failed, partly.GraphQL...)
+		}
+		if next == "" {
+			return all, storeFailures(name, failed, nil)
+		}
+		if seen[next] {
+			return all, storeFailures(name, failed, &Error{Service: service, Call: name, Status: http.StatusOK,
+				Err: errors.New("the answer names a cursor Epic has given before")})
+		}
+		seen[next] = true
+		cursor = next
+	}
 }

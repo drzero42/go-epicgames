@@ -30,13 +30,6 @@ func TestARateLimitIsWaitedOut(t *testing.T) {
 			limit:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
 			wantWaits: []time.Duration{5 * time.Second, 10 * time.Second},
 		},
-		{
-			name: "Epic's throttled error",
-			limit: func(w http.ResponseWriter) {
-				epicError(w, http.StatusForbidden, "errors.com.epicgames.common.throttled", 1041, "Wait 3 seconds")
-			},
-			wantWaits: []time.Duration{5 * time.Second, 10 * time.Second},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -84,6 +77,42 @@ func TestARateLimitThatOutlastsThePatienceIsATypedError(t *testing.T) {
 	}
 	if got := len(f.seen()); got != 2 {
 		t.Errorf("%d requests were made, want 2: one wait of 40s fits in a minute, two do not", got)
+	}
+}
+
+func TestOnlyA429IsWaitedOut(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		epicError(w, http.StatusForbidden, "errors.com.epicgames.common.throttled", 1041, "Wait 3 seconds")
+	})
+	_, err := c.Playtime(context.Background(), testSignIn())
+	if !errors.Is(err, ErrForbidden) || errors.Is(err, ErrRateLimited) {
+		t.Errorf("err = %v, want Epic's answer as it is", err)
+	}
+	if len(f.seen()) != 1 || len(f.waited()) != 0 {
+		t.Errorf("%d requests and waits %v, want one request and no wait", len(f.seen()), f.waited())
+	}
+}
+
+func TestALimitHoldsTheNextCallBackAlsoWhenThisOneGivesUp(t *testing.T) {
+	var limited atomic.Bool
+	limited.Store(true)
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		if limited.Swap(false) {
+			w.Header().Set("Retry-After", "40")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		answer(w, http.StatusOK, `[]`)
+	}, WithRateLimitPatience(0))
+
+	if _, err := c.Playtime(context.Background(), testSignIn()); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want a rate limit", err)
+	}
+	if _, err := c.Playtime(context.Background(), testSignIn()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.waited(); !equalDurations(got, []time.Duration{40 * time.Second}) {
+		t.Errorf("the next call waited %v, want the 40s Epic asked for", got)
 	}
 }
 
@@ -302,4 +331,52 @@ func equalDurations(a, b []time.Duration) bool {
 		}
 	}
 	return true
+}
+
+func TestACallThatNeedsASignInIsNotSentWithoutOne(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		t.Errorf("Epic was asked: %s %s", r.Method, r.Path)
+		answer(w, http.StatusOK, `{}`)
+	})
+	ctx := context.Background()
+	var none SignIn
+	calls := map[string]func() error{
+		"LauncherAssets":   func() error { _, err := c.LauncherAssets(ctx, none, "Windows"); return err },
+		"LibraryPage":      func() error { _, err := c.LibraryPage(ctx, none, LibraryParams{}, ""); return err },
+		"Library":          func() error { _, err := c.Library(ctx, none, LibraryParams{}); return err },
+		"EntitlementsPage": func() error { _, err := c.EntitlementsPage(ctx, none, 0, 10); return err },
+		"Entitlements":     func() error { _, err := c.Entitlements(ctx, none); return err },
+		"Playtime":         func() error { _, err := c.Playtime(ctx, none); return err },
+		"CatalogItems":     func() error { _, err := c.CatalogItems(ctx, none, "ns", []string{"a"}, CatalogParams{}); return err },
+		"OffersPage":       func() error { _, err := c.OffersPage(ctx, none, "ns", OfferParams{}, 0, 10); return err },
+		"Offers":           func() error { _, err := c.Offers(ctx, none, "ns", OfferParams{}); return err },
+		"StoreLibraryPage": func() error { _, err := c.StoreLibraryPage(ctx, none, StoreLibraryParams{}, ""); return err },
+		"StoreLibrary":     func() error { _, err := c.StoreLibrary(ctx, none, StoreLibraryParams{}); return err },
+		"Wishlist":         func() error { _, err := c.Wishlist(ctx, none, WishlistParams{}); return err },
+		"PlayerAchievements": func() error {
+			_, err := c.PlayerAchievements(ctx, none, []string{"ns"})
+			return err
+		},
+		"PlayerAchievementTotals": func() error {
+			_, err := c.PlayerAchievementTotals(ctx, none, []string{"ns"})
+			return err
+		},
+		"AccountByDisplayName": func() error { _, err := c.AccountByDisplayName(ctx, none, "Player One"); return err },
+		"MyAccount":            func() error { _, err := c.MyAccount(ctx, none); return err },
+		"Verify":               func() error { _, err := c.Verify(ctx, none); return err },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, ErrUnauthorized) {
+			t.Errorf("%s without a sign-in: err = %v, want one that is ErrUnauthorized", name, err)
+		}
+	}
+	if _, err := c.Renew(ctx, none); !errors.Is(err, ErrSignInAgain) {
+		t.Errorf("Renew without a refresh token: err = %v, want one that is ErrSignInAgain", err)
+	}
+	if _, _, err := c.Fresh(ctx, none); !errors.Is(err, ErrSignInAgain) {
+		t.Errorf("Fresh without a sign-in: err = %v, want one that is ErrSignInAgain", err)
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
+	}
 }

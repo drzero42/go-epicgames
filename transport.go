@@ -39,14 +39,19 @@ func bearer(s SignIn) string {
 
 // The waits between tries when Epic limits the requests and does not say how
 // long to wait.
+//
+// Nobody has seen Epic limit a request yet, so what follows a 429 here is the
+// one thing the client does that the description does not back: see
+// docs/adr/0002-rate-limits-before-seeing-one.md.
 const (
 	firstBackoff = 5 * time.Second
 	maxBackoff   = time.Minute
 )
 
 // send makes the request, paced, and returns the body of a 2xx answer. When
-// Epic limits the requests it waits and tries again, for as long as the
-// client's patience and ctx allow.
+// Epic answers 429 it waits, for as long as a Retry-After header says or for
+// a time of its own, and tries again, for as long as the client's patience
+// and ctx allow.
 func (c *Client) send(ctx context.Context, r call) ([]byte, error) {
 	pace := c.pacers[r.service]
 	var waited time.Duration
@@ -62,7 +67,7 @@ func (c *Client) send(ctx context.Context, r call) ([]byte, error) {
 			return body, nil
 		}
 		answer := answerError(r, status, header, body)
-		if status != http.StatusTooManyRequests && answer.Code != codeThrottled {
+		if status != http.StatusTooManyRequests {
 			return nil, answer
 		}
 
@@ -72,10 +77,12 @@ func (c *Client) send(ctx context.Context, r call) ([]byte, error) {
 			wait = min(firstBackoff<<min(try, 10), maxBackoff)
 		}
 		limit := &RateLimitError{Service: r.service, Call: r.name, Waited: waited, RetryAfter: said, Answer: answer}
+		// The service is held back for the client's other calls too, also
+		// when this one gives up.
+		pace.hold(c.now().Add(wait))
 		if waited+wait > c.patience {
 			return nil, limit
 		}
-		pace.hold(c.now().Add(wait))
 		if err := c.sleep(ctx, wait); err != nil {
 			limit.Cause = err
 			return nil, limit

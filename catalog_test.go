@@ -101,6 +101,9 @@ func TestCatalogItemsAsksForOnlyWhatTheCallerChose(t *testing.T) {
 	if err != nil || len(items) != 0 {
 		t.Fatalf("items = %v, err = %v", items, err)
 	}
+	if raw := f.seen()[0].RawQuery; raw != "id=a" {
+		t.Errorf("the address ends in ?%s, want ?id=a", raw)
+	}
 	q := f.seen()[0].Query
 	for _, key := range []string{"country", "locale", "includeDLCDetails", "includeMainGameDetails"} {
 		if q.Has(key) {
@@ -113,6 +116,9 @@ func TestCatalogItemsAsksForOnlyWhatTheCallerChose(t *testing.T) {
 	}
 	if q := f.seen()[1].Query; q.Get("includeDLCDetails") != "true" || q.Has("includeMainGameDetails") {
 		t.Errorf("params sent: %s", q.Encode())
+	}
+	if raw := f.seen()[1].RawQuery; raw != "includeDLCDetails=true&id=a" {
+		t.Errorf("the address ends in ?%s", raw)
 	}
 }
 

@@ -41,6 +41,9 @@ type AssetMetadata struct {
 // A platform the account has nothing for, or one that does not exist, gives
 // an empty list and no error.
 func (c *Client) LauncherAssets(ctx context.Context, s SignIn, platform string) ([]Asset, error) {
+	if err := signedIn(s, "launcher assets"); err != nil {
+		return nil, err
+	}
 	r := call{
 		service: ServiceLauncher,
 		name:    "launcher assets",
@@ -111,6 +114,9 @@ type LibraryPage struct {
 // LibraryPage reads one page of the account's library: the first when
 // cursor is empty, otherwise the one the cursor of the page before leads to.
 func (c *Client) LibraryPage(ctx context.Context, s SignIn, p LibraryParams, cursor string) (LibraryPage, error) {
+	if err := signedIn(s, "library items"); err != nil {
+		return LibraryPage{}, err
+	}
 	// Without includeMetadata the answer has no cursor, and the pages after
 	// the first cannot be reached.
 	q := url.Values{"includeMetadata": {"true"}}
@@ -163,19 +169,10 @@ func (c *Client) LibraryPage(ctx context.Context, s SignIn, p LibraryParams, cur
 // When a page fails, the records of the pages before it are returned with
 // the error.
 func (c *Client) Library(ctx context.Context, s SignIn, p LibraryParams) ([]LibraryRecord, error) {
-	var all []LibraryRecord
-	cursor := ""
-	for {
+	return follow(ServiceLibrary, "library items", func(cursor string) ([]LibraryRecord, string, error) {
 		page, err := c.LibraryPage(ctx, s, p, cursor)
-		if err != nil {
-			return all, err
-		}
-		all = append(all, page.Records...)
-		if page.NextCursor == "" {
-			return all, nil
-		}
-		cursor = page.NextCursor
-	}
+		return page.Records, page.NextCursor, err
+	})
 }
 
 // Entitlement is one right the account holds, as the entitlement service
@@ -215,6 +212,9 @@ const entitlementsPerRequest = 1000
 // EntitlementsPage reads count of the account's entitlements, starting at
 // number start, counted from 0. A page shorter than count is the last.
 func (c *Client) EntitlementsPage(ctx context.Context, s SignIn, start, count int) ([]Entitlement, error) {
+	if err := signedIn(s, "entitlements"); err != nil {
+		return nil, err
+	}
 	q := url.Values{"start": {strconv.Itoa(start)}, "count": {strconv.Itoa(count)}}
 	r := call{
 		service: ServiceEntitlement,
@@ -267,6 +267,9 @@ func (p Playtime) Duration() time.Duration { return time.Duration(p.TotalTime) *
 // Playtime reads how long the account has played each game, in one request.
 // Only games that have been played are listed.
 func (c *Client) Playtime(ctx context.Context, s SignIn) ([]Playtime, error) {
+	if err := signedIn(s, "hours played"); err != nil {
+		return nil, err
+	}
 	r := call{
 		service: ServiceLibrary,
 		name:    "hours played",

@@ -800,8 +800,9 @@ GET https://account-public-service-prod03.ol.epicgames.com/account/api/public/ac
 ```
 
 The answer has `id`, `displayName` and `externalAuths`, an object that was empty each time.
-[validated 2026-12-28] It was asked with a sign-in; whether it answers without one, and what it
-says for a name nobody has, was not looked at.
+[validated 2026-12-28] Without a sign-in it answers 401 with
+`errors.com.epicgames.common.authentication.authentication_failed` (numeric 1032), as the other
+account calls do. [validated 2026-12-28] What it says for a name nobody has was not looked at.
 
 ### What the store says about an account
 
@@ -830,7 +831,7 @@ message names the permission that is missing, and `messageVars` holds it too.
 
 ## Rate limits
 
-Epic publishes no limits. What is known:
+Epic publishes no limits. What is said about them, none of which the prototype has seen:
 
 - A limited request is answered **429**.
 - Epic's own services may instead answer with the error code
@@ -851,6 +852,12 @@ one sign-in and one address: [validated 2026-12-27]
 
 No 429 has been seen yet, so what one carries and how long a limit lasts are still [not yet
 known](#not-yet-known). Requests sent several at a time have not been tried.
+
+The client still has to do something when a limit comes, so this is the one place it acts on a
+statement that is not validated: it takes a 429 for a limit, waits as long as a `Retry-After`
+header says, or a time of its own when there is none, and asks again. It gives the `throttled`
+error code no meaning: an answer carrying it is returned to the caller as any other error.
+`docs/adr/0002-rate-limits-before-seeing-one.md` says why.
 
 ## What has changed before
 

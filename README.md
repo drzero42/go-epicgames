@@ -41,14 +41,18 @@ What the client reads:
 | What an account owns | `Library`, `StoreLibrary`, `LauncherAssets`, `Entitlements` |
 | The catalog | `CatalogItems`, `Offers` |
 | Prices | `StorePrices`, `StoreOffers` |
-| Achievements | `AchievementTotals`, `Achievements`, `PlayerAchievementTotals`, `PlayerAchievements`, `ProfileAchievements` |
+| Achievements | `AchievementTotals`, `Achievements`, `PlayerAchievementTotals`, `PlayerAchievements`, `ProfileAchievementTotals`, `ProfileAchievements` |
 | The player | `Playtime`, `Wishlist`, `MyAccount`, `Accounts`, `Profile`, `AccountByDisplayName` |
 
 The client paces its requests and waits out a rate limit, for as long as the `context` and
-`WithRateLimitPatience` allow. A call that makes several requests returns what it fetched before
-a failure together with the error. Failures can be told apart with `errors.Is`:
-`ErrSignInAgain`, `ErrCodeRefused`, `ErrCorrectiveAction`, `ErrRateLimited`, `ErrUnreachable`,
-`ErrUnexpectedAnswer` and more.
+`WithRateLimitPatience` allow. A call that makes several requests returns what it fetched
+together with the error when something fails, and where Epic failed for only some of what was
+asked, those are left out of the answer and the rest is returned. Failures can be told apart
+with `errors.Is`: `ErrSignInAgain`, `ErrCodeRefused`, `ErrCorrectiveAction`, `ErrUnauthorized`,
+`ErrRateLimited`, `ErrUnreachable`, `ErrUnexpectedAnswer` and more.
+
+A call never renews the sign-in on its own: call `Fresh` before a sync. A call that needs a
+sign-in and is given none fails without asking Epic.
 
 ## Trying it from a terminal
 
@@ -68,9 +72,10 @@ Without arguments it lists its commands. `login` keeps the sign-in in
 
 ## Scope
 
-The client reads. It signs in with an authorization code the player gets from Epic, keeps that
-sign-in fresh, and reads the library, the catalog, the store's offers and achievements. It does not install, launch
-or update games.
+The client reads, and changes nothing at Epic. It signs in with an authorization code the
+player gets from Epic, renews that sign-in, and reads what the player owns, their account,
+hours played, wishlist and achievements, what another player lets others see of theirs, and
+the catalog and the store's offers and prices. It does not install, launch or update games.
 
 It keeps nothing between calls: the caller holds the sign-in, supplies the HTTP client, and
 decides what to store and where.

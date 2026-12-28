@@ -22,7 +22,9 @@
 //	records, err := c.Library(ctx, signIn, epicgames.LibraryParams{})
 //
 // Every call takes the sign-in to use. The calls Epic answers without one
-// take the zero [SignIn].
+// say so and take the zero [SignIn]; any other call given it fails without
+// asking Epic. No call renews a sign-in on its own: [Client.Fresh] does, and
+// the caller calls it before a sync.
 //
 // # Epic's data
 //
@@ -31,8 +33,10 @@
 // Epic's REST services also carry the JSON Epic sent, in a Raw field, for the
 // fields this package has no name for.
 //
-// A call that makes several requests returns what it fetched before a
-// failure together with the error.
+// A call that makes several requests returns what it fetched together with
+// the error when something fails. Where Epic fails for only some of the
+// things asked for, the answer leaves those out and holds the rest: a key
+// that is present is something Epic answered, also when its value is nil.
 //
 // # Errors
 //

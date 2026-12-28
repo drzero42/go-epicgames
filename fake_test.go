@@ -19,8 +19,10 @@ type request struct {
 	Method string
 	Path   string
 	Query  url.Values
-	Header http.Header
-	Body   []byte
+	// RawQuery is the query as the client wrote it.
+	RawQuery string
+	Header   http.Header
+	Body     []byte
 	// URLLen is the length of the whole address, as the client sent it.
 	URLLen int
 }
@@ -87,12 +89,13 @@ func newFake(t *testing.T, handle func(w http.ResponseWriter, r request), opts .
 			t.Errorf("reading the request: %v", err)
 		}
 		r := request{
-			Method: hr.Method,
-			Path:   hr.URL.Path,
-			Query:  hr.URL.Query(),
-			Header: hr.Header,
-			Body:   body,
-			URLLen: len("https://catalog-public-service-prod06.ol.epicgames.com") + len(hr.URL.RequestURI()),
+			Method:   hr.Method,
+			Path:     hr.URL.Path,
+			Query:    hr.URL.Query(),
+			RawQuery: hr.URL.RawQuery,
+			Header:   hr.Header,
+			Body:     body,
+			URLLen:   len("https://catalog-public-service-prod06.ol.epicgames.com") + len(hr.URL.RequestURI()),
 		}
 		f.mu.Lock()
 		f.requests = append(f.requests, r)

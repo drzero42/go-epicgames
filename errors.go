@@ -27,16 +27,18 @@ const (
 	// site first, such as accept a new EULA or privacy policy. The sign-in is
 	// not dead; it is refused until they have.
 	ErrCorrectiveAction Sentinel = "epicgames: Epic wants the player to accept something on its site first"
-	// ErrUnauthorized: Epic answered 401. The access token is missing or no
-	// longer accepted; renewing the sign-in is the thing to try.
+	// ErrUnauthorized: Epic answered 401, so the access token is no longer
+	// accepted and renewing the sign-in is the thing to try. It is also what
+	// a call that needs a sign-in fails with when it is given none: such a
+	// call is not sent to Epic.
 	ErrUnauthorized Sentinel = "epicgames: Epic did not accept the access token"
 	// ErrForbidden: the sign-in is good but may not read what was asked for,
 	// such as another account's entitlements.
 	ErrForbidden Sentinel = "epicgames: the sign-in may not read this"
 	// ErrNotFound: Epic says what was asked for does not exist.
 	ErrNotFound Sentinel = "epicgames: Epic has no such thing"
-	// ErrRateLimited: Epic limited the requests, and waiting as long as the
-	// client was allowed to did not help.
+	// ErrRateLimited: Epic answered 429, and waiting as long as the client
+	// was allowed to did not help.
 	ErrRateLimited Sentinel = "epicgames: rate limited by Epic"
 	// ErrUnreachable: the request got no answer from Epic.
 	ErrUnreachable Sentinel = "epicgames: Epic could not be reached"
@@ -52,7 +54,6 @@ const (
 	codeAuthorizationCodeNotFound = "errors.com.epicgames.account.oauth.authorization_code_not_found"
 	codeInvalidRefreshToken       = "errors.com.epicgames.account.auth_token.invalid_refresh_token" //nolint:gosec // An error code, not a credential.
 	codeCorrectiveActionRequired  = "errors.com.epicgames.oauth.corrective_action_required"
-	codeThrottled                 = "errors.com.epicgames.common.throttled"
 )
 
 // Error is a failure Epic answered with. It says which service answered

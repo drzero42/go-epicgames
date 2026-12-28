@@ -113,6 +113,20 @@ func TestLibraryFollowsTheCursorToTheLastPage(t *testing.T) {
 	}
 }
 
+func TestLibraryStopsAtACursorItHasFollowedBefore(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		answer(w, http.StatusOK, `{"records":[{"namespace":"ns","catalogItemId":"item","appName":"app",
+			"acquisitionDate":"2026-01-02T15:04:05.678Z"}],"responseMetadata":{"nextCursor":"again","stateToken":"st"}}`)
+	})
+	records, err := c.Library(context.Background(), testSignIn(), LibraryParams{})
+	if !errors.Is(err, ErrUnexpectedAnswer) {
+		t.Fatalf("err = %v, want an unexpected answer", err)
+	}
+	if len(records) != 2 || len(f.seen()) != 2 {
+		t.Errorf("got %d records from %d requests, want the reading to stop at the second page", len(records), len(f.seen()))
+	}
+}
+
 func TestLibraryParamsGoInTheAddress(t *testing.T) {
 	c, f := newFake(t, libraryPages)
 	_, err := c.LibraryPage(context.Background(), testSignIn(),

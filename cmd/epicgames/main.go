@@ -79,8 +79,8 @@ func commands() []command {
 		{"achievements", "[-locale L] [-totals] [-all | NAMESPACE...]", "games' achievements", achievements},
 		{"progress", "[-totals] [-all | NAMESPACE...]", "the player's progress in games' achievements", progress},
 		{"profile", "ACCOUNT", "a player's store profile", profile},
-		{"profile-achievements", "ACCOUNT PRODUCT", "any player's progress in one game", profileAchievements},
-		{"wishlist", "[-country C]", "the player's wishlist", wishlist},
+		{"profile-achievements", "[-totals] ACCOUNT PRODUCT", "any player's progress in one game", profileAchievements},
+		{"wishlist", "[-offers] [-country C]", "the player's wishlist", wishlist},
 		{"account", "", "what the store says about the signed-in account", account},
 		{"accounts", "ACCOUNT...", "the display names of accounts", accounts},
 		{"lookup", "DISPLAYNAME", "the account behind a display name", lookup},
@@ -169,7 +169,7 @@ func explain(err error) string {
 	case errors.Is(err, epicgames.ErrCorrectiveAction):
 		hint = "Epic wants you to accept something first. Sign in on epicgames.com in a browser, then try again."
 	case errors.Is(err, epicgames.ErrUnauthorized):
-		hint = "Epic did not accept the sign-in. Run `epicgames renew`, or `epicgames login`."
+		hint = "Epic did not accept the sign-in, or this needs one and got none. Run `epicgames renew`, or `epicgames login`."
 	case errors.Is(err, epicgames.ErrRateLimited):
 		hint = "Epic is limiting requests. Try again later."
 	case errors.Is(err, errNoSignIn):
@@ -459,8 +459,8 @@ func prices(ctx context.Context, a *app, c *epicgames.Client, args []string) err
 	if err != nil {
 		return err
 	}
-	list, err := c.StorePrices(ctx, s, *country, refs)
-	return a.printWith(list, len(list), err)
+	answered, err := c.StorePrices(ctx, s, *country, refs)
+	return a.printWith(inOrder(refs, answered), len(answered), err)
 }
 
 func storeOffers(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
@@ -477,8 +477,28 @@ func storeOffers(ctx context.Context, a *app, c *epicgames.Client, args []string
 	if err != nil {
 		return err
 	}
-	list, err := c.StoreOffers(ctx, s, *country, refs)
-	return a.printWith(list, len(list), err)
+	answered, err := c.StoreOffers(ctx, s, *country, refs)
+	return a.printWith(inOrder(refs, answered), len(answered), err)
+}
+
+// askedOffer is an offer that was asked for and what Epic answered: null
+// when Epic has no such offer.
+type askedOffer struct {
+	Namespace string                `json:"namespace"`
+	ID        string                `json:"id"`
+	Offer     *epicgames.StoreOffer `json:"offer"`
+}
+
+// inOrder lists the offers Epic answered for in the order they were asked
+// for. An offer Epic failed for is left out; the error says why.
+func inOrder(refs []epicgames.OfferRef, answered map[epicgames.OfferRef]*epicgames.StoreOffer) []askedOffer {
+	list := make([]askedOffer, 0, len(answered))
+	for _, ref := range refs {
+		if offer, ok := answered[ref]; ok {
+			list = append(list, askedOffer{Namespace: ref.Namespace, ID: ref.ID, Offer: offer})
+		}
+	}
+	return list
 }
 
 // offerRefs reads offers written as NAMESPACE/OFFER.
@@ -579,14 +599,23 @@ func profile(ctx context.Context, a *app, c *epicgames.Client, args []string) er
 }
 
 func profileAchievements(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
-	if len(args) != 2 {
+	fs := a.flags("profile-achievements")
+	totals := fs.Bool("totals", false, "leave out the achievements themselves")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
 		return errUsage
 	}
 	s, err := a.signIn(ctx, c)
 	if err != nil {
 		return err
 	}
-	p, err := c.ProfileAchievements(ctx, s, args[0], args[1])
+	read := c.ProfileAchievements
+	if *totals {
+		read = c.ProfileAchievementTotals
+	}
+	p, err := read(ctx, s, fs.Arg(0), fs.Arg(1))
 	if err != nil {
 		return err
 	}
@@ -597,6 +626,7 @@ func profileAchievements(ctx context.Context, a *app, c *epicgames.Client, args 
 
 func wishlist(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
 	fs := a.flags("wishlist")
+	withOffers := fs.Bool("offers", false, "give each entry's offer")
 	country := fs.String("country", "", "the country to give prices for, such as DK; without it there are no prices")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -608,7 +638,7 @@ func wishlist(ctx context.Context, a *app, c *epicgames.Client, args []string) e
 	if err != nil {
 		return err
 	}
-	items, err := c.Wishlist(ctx, s, *country)
+	items, err := c.Wishlist(ctx, s, epicgames.WishlistParams{Offers: *withOffers, Country: *country})
 	if err != nil {
 		return err
 	}

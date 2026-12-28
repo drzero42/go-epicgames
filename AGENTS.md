@@ -11,7 +11,11 @@ unofficial, and the services are not a public API. What it should do first is in
    description, statement by statement. A statement Epic confirms is marked
    `[validated YYYY-MM-DD]`; one Epic contradicts is corrected, then marked.
 3. **The client.** It relies only on validated statements. When Epic turns out to behave
-   differently, correct the description first, then the code.
+   differently, correct the description first, then the code. The one exception is rate limits,
+   which the prototype never met: the client waits on a 429 and honours `Retry-After`, and acts
+   on nothing else that is said about limits (`docs/adr/0002-rate-limits-before-seeing-one.md`).
+
+Decisions a later reader would otherwise ask about are recorded under `docs/adr/`.
 
 The prototype is deleted once the description is validated. The client never imports it and
 no code is carried over from it.
@@ -40,6 +44,7 @@ no code is carried over from it.
   without waiting for a release.
 - **No state between calls.** No files, no database, no package-level variables. The caller
   passes the sign-in in; when a call renews it, the caller gets the new one back and stores it.
+  Only the calls made for renewing do (`docs/adr/0001-renewal-is-explicit.md`).
 - **The caller supplies the `*http.Client`.** The client adds no transport of its own and
   writes to no global logger.
 - **The client paces, the caller budgets.** How fast Epic may be called, and waiting when Epic
@@ -52,10 +57,11 @@ no code is carried over from it.
   stored by the caller behind a small interface, holding values only this client reads. The
   client decides when an item is out of date.
 - **No caller in the code.** Nothing is imported from, named after or shaped for one caller.
-- **Scope.** Reading what Epic holds about a player's library and about the games in its
-  store: what a player owns, catalog details, achievements, offers and prices, and whatever
-  else of that kind the description shows can be read. Not installing, launching or updating
-  games.
+- **Scope.** Reading what Epic holds about a player and about the games in its store: what the
+  player owns, their account, hours played, wishlist and achievements; what another player lets
+  others see of theirs; catalog details, offers and prices; and whatever else of that kind the
+  description shows can be read. Reading only: the client changes nothing at Epic. Not
+  installing, launching or updating games.
 - **Go version.** `go.mod` names the oldest Go release still supported, not the newest.
 - **Versions.** `v0.x` tags, free to change the interface, until the interface has proved
   itself in use.

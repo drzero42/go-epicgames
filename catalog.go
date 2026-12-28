@@ -161,6 +161,9 @@ const maxCatalogURL = 12000
 // address holds, about three hundred. When a request fails, the items of the
 // requests before it are returned with the error.
 func (c *Client) CatalogItems(ctx context.Context, s SignIn, namespace string, ids []string, p CatalogParams) (map[string]CatalogItem, error) {
+	if err := signedIn(s, "catalog items"); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	if p.DLCDetails {
 		q.Set("includeDLCDetails", "true")
@@ -175,15 +178,21 @@ func (c *Client) CatalogItems(ctx context.Context, s SignIn, namespace string, i
 		q.Set("locale", p.Locale)
 	}
 	base := c.endpoints.Catalog + "/catalog/api/shared/namespace/" + url.PathEscape(namespace) + "/bulk/items?" + q.Encode()
+	if len(q) > 0 {
+		base += "&"
+	}
 
 	items := make(map[string]CatalogItem, len(ids))
 	for len(ids) > 0 {
 		address := base
 		n := 0
 		for n < len(ids) {
-			next := "&id=" + url.QueryEscape(ids[n])
-			if n > 0 && len(address)+len(next) > maxCatalogURL {
-				break
+			next := "id=" + url.QueryEscape(ids[n])
+			if n > 0 {
+				next = "&" + next
+				if len(address)+len(next) > maxCatalogURL {
+					break
+				}
 			}
 			address += next
 			n++
@@ -353,6 +362,9 @@ const offersPerRequest = 1000
 // OffersPage reads count of a namespace's offers, starting at number start,
 // counted from 0.
 func (c *Client) OffersPage(ctx context.Context, s SignIn, namespace string, p OfferParams, start, count int) (OfferPage, error) {
+	if err := signedIn(s, "offers"); err != nil {
+		return OfferPage{}, err
+	}
 	q := url.Values{"start": {strconv.Itoa(start)}, "count": {strconv.Itoa(count)}}
 	if p.Country != "" {
 		q.Set("country", p.Country)
