@@ -223,8 +223,17 @@ The service also takes: [validated 2026-12-27]
 - `platform=<platform>`: only records that have that platform in their `platform` list.
 - `limit=<n>`: a smaller page. It does not count records: `limit=10` gave 12. Above 100 it makes
   no difference: `limit=1000` and `limit=5000` gave the 100 records a page has without it.
+- `includeCategories=<category>`: only records whose [catalog item](#items) has that category.
+  Of 602 records, `games` gave 542, `addons` 55, `applications` 553, `public` 249 and `software`
+  2, each the records whose catalog item had it. Given more than once it gives the records that
+  have any of them: `games` and `addons` together gave 597. Two categories in one value, with a
+  comma between, gave nothing, and so did a category that does not exist, neither with an
+  error. [validated 2026-12-28]
 
-It also accepts `includeCategories`; what that does was not clear from one answer.
+A page can be empty and not the last. The filters leave the pages where they were and take
+records out of them: with `includeCategories=software` the six pages held 0, 0, 2, 0, 0 and 0
+records, and all but the last had a `nextCursor`. [validated 2026-12-28] So the client goes on
+until there is no `nextCursor`, whatever a page holds.
 
 The same namespace and catalog item id can come in more than one record, with different
 acquisition dates. The client gives every record, as Epic does. [validated 2026-12-27]
@@ -269,8 +278,9 @@ A record has `namespace`, `catalogItemId`, `appName`, `productId`, `sandboxName`
   [validated 2026-12-28]
 - **`achievements`:** the game's totals, with the fields [a game's
   achievements](#a-games-achievements) have for the game and its sets. For a game without
-  achievements the fields are null, as there. [validated 2026-12-28] Whether it also gives the
-  list of achievements was not tried.
+  achievements the fields are null, as there. [validated 2026-12-28] It does not give the list
+  of achievements: `achievements` can be asked for, with the fields it has there, and was null
+  for a game with 117. [validated 2026-12-28]
 
 The catalog item's times are not written as the other services write them. `creationDate`,
 `lastModifiedDate`, a picture's `uploadedDate` and a release's `dateAdded` are each a string
@@ -278,8 +288,11 @@ holding the milliseconds since 1970, such as `"1767366245678"`; `dateAdded` is n
 releases. The record's own `acquisitionDate` and `availableDate` are written out as in the
 library service, and `availableDate` is null on most records. [validated 2026-12-28] `eulaIds`
 and `technicalDetails` are null where the item has none. `ageGatings` and `offers` hold objects:
-an entry of `offers` has `id` and `namespace`, and the fields of an entry of `ageGatings` were
-not found. [validated 2026-12-28]
+an entry of `offers` has `id` and `namespace`. [validated 2026-12-28] `ageGatings` is a list
+here, empty on most items, with one entry for each rating system. An entry has `ratingSystem`,
+`ageControl`, `gameRating`, `title`, `descriptor`, `element` and `ratingImage`, with the values
+the catalog service gives, and not the other fields [the catalog service](#items) has on one.
+[validated 2026-12-28]
 
 A page can come with errors beside it. Once, a page's answer had status 200, all its records,
 and five entries in `errors` saying `Library/LibraryItem/catalogItem: socket hang up` with
@@ -300,7 +313,15 @@ What it gives less of than the catalog service: [validated 2026-12-28]
 It takes `params`, an object that accepts `includeNs` and `excludeNs` (lists of namespaces),
 `platform`, `limit`, `includeMetadata` and `includeCategories`. [validated 2026-12-28]
 `includeNs` with one namespace gave only that namespace's records. [validated 2026-12-28] The
-others were accepted and not tried.
+type of `params` is `LibraryItemParams`. The others do what they do at [the library
+service](#library-items): [validated 2026-12-28]
+
+- `excludeNs` with one namespace gave every record but that namespace's.
+- `platform` `Mac` gave 115 of 602 records, each with a release for `Mac`.
+- `limit` 10 gave pages of 8 to 21 records, and `limit` 1000 the pages it gives without one.
+- `includeCategories` takes one category or a list: `addons` gave 55 records, and `games` and
+  `addons` 597.
+- `includeMetadata` false gave a null `responseMetadata`, so no way to the next page.
 
 `Launcher.libraryItems` exists too and answered with an error, "Request failed with status code
 404". [validated 2026-12-28]
@@ -449,7 +470,10 @@ Over a whole library of several hundred things: [validated 2026-12-27]
   `CloudSaveFolder`. A game that needs another launcher has `ThirdPartyManagedApp` or
   `ThirdPartyManagedProvider`.
 - `ageGatings` is an object keyed by rating system (`PEGI`, `ESRB`, `USK`, …), empty on most
-  items.
+  items. An entry has `ratingSystem`, `ratingSystemDescription`, `ageControl` (a number),
+  `gameRating`, `title`, `descriptor` and `element` (each a string with commas between),
+  `descriptorIds` and `elementIds` (lists of numbers), `isIARC`, `isTrad`, `ratingImage` and
+  `rectangularRatingImage`. [validated 2026-12-28]
 
 The table is what we expected before looking; the lists above are what Epic gave.
 
@@ -557,8 +581,14 @@ the game as its `mainGameItem`, in the offers list as in the items call, and the
 `dlcItemList` then holds that `audience` item. [validated 2026-12-28] So a game's `dlcItemList`,
 asked of the offers list one `itemId` at a time, gives the offers of its DLC. It does not hold
 for every DLC: of 608 offers of type `DLC` or `ADD_ON`, 48 had an item with a main game. And it
-leads to the game, not to the DLC as the library holds it: an owned DLC and the offer that sells
-it are still matched only by namespace and title.
+leads to the game, not to the DLC as the library holds it.
+
+Nothing leads from a DLC's offer to the DLC in the library either. Asked for the offers that
+have it, each of the 45 add-ons of one library gave none. In a namespace where the library held
+nine DLC of a game, the DLC and the `audience` item of the offer selling it shared no id, and
+neither named the other: the `audience` item had no `mainGameItem`, and its `nsMajorItems` named
+other `audience` items. [validated 2026-12-28] So an owned DLC and the offer that sells it are
+matched only by namespace and title, which is the caller's to do.
 
 ### Prices
 
@@ -860,7 +890,9 @@ GET https://account-public-service-prod03.ol.epicgames.com/account/api/public/ac
 The answer has `id`, `displayName` and `externalAuths`, an object that was empty each time.
 [validated 2026-12-28] Without a sign-in it answers 401 with
 `errors.com.epicgames.common.authentication.authentication_failed` (numeric 1032), as the other
-account calls do. [validated 2026-12-28] What it says for a name nobody has was not looked at.
+account calls do. [validated 2026-12-28] A name nobody has is answered 404 with
+`errors.com.epicgames.account.account_not_found` (numeric 18007), and `messageVars` holds the
+name. [validated 2026-12-28]
 
 ### What the store says about an account
 
@@ -945,9 +977,6 @@ For the prototype to settle:
   and whether an expired token and a revoked one look the same.
 - **A PRIVATE id among several.** What `bulk/items` answers when one of several ids is in a
   `PRIVATE` sandbox.
-- **From an offer to an owned DLC.** [A DLC's offer leads to its
-  game](#from-an-offer-to-what-the-library-holds), not to the DLC item the library holds.
-  Whether anything connects those two.
 - **Unusual library records.** `ue`, `PRIVATE` and records without an `appName` need an account
   that has them.
 - **A player's achievement record.** What a partly done achievement and an award look like.
@@ -956,8 +985,7 @@ For the prototype to settle:
 - **The wishlist.** What `order` and `isFirstTime` hold when they are not null.
 - **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
   queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
-  the fields found can only be found by asking for each, and the fields of an `ageGatings`
-  entry in the store's library answer were not found. The other services send whole documents,
+  the fields found can only be found by asking for each. The other services send whole documents,
   and every field in every answer kept from them is on this page. [validated 2026-12-28]
 - **Getting an authorization code.** The address was used by hand, in a browser, and gave
   working codes; the prototype has not seen its answer, nor how long a code lasts.
