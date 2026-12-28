@@ -189,7 +189,11 @@ type WishlistParams struct {
 //
 // When the store sends errors beside the entries, every entry that came is
 // returned with an error that is [ErrPartial] and holds what Epic said about
-// each failure. An entry whose offer was asked for and failed has no Offer.
+// each failure. Epic has not been seen to fail for one entry's offer; going
+// by how it answers for a library record's catalog item, that entry comes
+// without its Offer. That counts as a failure whatever its status, a 404
+// too: unlike in [Client.StorePrices], how Epic answers here for an offer it
+// no longer has is not known.
 func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
 	const name = "wishlist"
 	if err := signedIn(s, name); err != nil {

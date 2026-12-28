@@ -839,8 +839,8 @@ A part of the profile that fails does not fail the rest. Asked for the profile a
 empty `productId`, for `productAchievements` in one query, the store gave the name, avatar and
 privacy, a null `productAchievements`, and an entry in `errors` whose `path` led into it.
 [validated 2026-12-28] What failed there was one field inside the record, and it was the whole of
-`productAchievements` that came back null: a record is given whole or not at all. Whether the
-avatar or the privacy can fail on its own is not known.
+`productAchievements` that came back null. [validated 2026-12-28] Whether every field of a record
+takes the whole with it, and whether the avatar or the privacy can fail on its own, is not known.
 
 ## Hours played
 

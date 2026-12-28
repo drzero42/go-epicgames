@@ -331,7 +331,9 @@ type ProfilePrivacy struct {
 //
 // When the store sends errors beside the profile, what came of it is
 // returned with an error that is [ErrPartial] and holds what Epic said about
-// each failure. A piece that failed is empty.
+// each failure. Epic has not been seen to fail for the picture or the
+// privacy alone; going by how it answers for the rest of a profile, a piece
+// that failed is empty.
 func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profile, error) {
 	const name = "player profile"
 	const query = "query ($id: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
@@ -378,9 +380,9 @@ type ProfileAchievements struct {
 // namespace. An account id that belongs to nobody fails with an error that
 // is [ErrNotFound].
 //
-// The record is given whole or not at all: when the store sends errors, the
-// call returns the error alone, never [ErrPartial]. A field Epic fails for
-// inside the record has been seen to take the whole record with it.
+// When the store sends errors, the call returns the error alone, never
+// [ErrPartial]: the one time Epic was seen to fail for a field inside the
+// record, the whole record was missing.
 func (c *Client) ProfileAchievementTotals(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
 	return c.profileAchievements(ctx, s, "profile achievement totals", accountID, productID, playerTotalsSelection)
 }
