@@ -106,3 +106,19 @@ own launcher, and signing in needs them.
 
 Test against an `httptest` server that answers as the description says Epic does. No test
 calls Epic.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `drzero42/go-epicgames`, through the `gh` CLI. See
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, each named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root and ADRs under `docs/adr/`. See
+`docs/agents/domain.md`.
