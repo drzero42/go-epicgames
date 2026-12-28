@@ -36,10 +36,10 @@ const (
 	// ErrForbidden: the sign-in is good but may not read what was asked for,
 	// such as another account's entitlements.
 	ErrForbidden Sentinel = "epicgames: the sign-in may not read this"
-	// ErrNotFound: Epic says what was asked for does not exist, all of it. A
-	// partial answer is [ErrPartial] instead, whatever is missing from it.
-	// When Epic failed for everything and not each time with a 404, the
-	// [*Error] is of no kind.
+	// ErrNotFound: Epic says what was asked for does not exist. From the
+	// store that means every entry in the failed answer has status 404: with
+	// other statuses among them, the [*Error] is of no kind. A partial answer
+	// is [ErrPartial] instead, whatever is missing from it.
 	ErrNotFound Sentinel = "epicgames: Epic has no such thing"
 	// ErrPartial: the call ran to its end and Epic gave some of what was
 	// asked for, but failed for the rest. The result returned with the error
