@@ -73,6 +73,11 @@ const storeAccountSelection = "id displayName email country name lastName prefer
 	"externalAuths { type externalAuthId externalAuthIdType accountId externalDisplayName authIds { id type } }"
 
 // MyAccount reads what the store says about the signed-in player's account.
+//
+// The account is given whole or not at all: when the store sends errors, the
+// call returns the error alone, never [ErrPartial]. Epic has not been seen to
+// fail for part of an account, and an empty field already means that Epic
+// holds nothing there.
 func (c *Client) MyAccount(ctx context.Context, s SignIn) (StoreAccount, error) {
 	const name = "my account"
 	if err := signedIn(s, name); err != nil {
@@ -102,6 +107,10 @@ type AccountName struct {
 // Accounts reads the display names of any accounts, by account id. It needs
 // no sign-in. What else the store holds about an account it gives to the
 // account's own player only: see [Client.MyAccount].
+//
+// An id Epic has no account for is left out of the list, without an error.
+// When the store does send errors, the call returns the error alone, never
+// [ErrPartial]: Epic has not been seen to fail for some of the accounts.
 func (c *Client) Accounts(ctx context.Context, s SignIn, accountIDs []string) ([]AccountName, error) {
 	const query = "query ($ids: [String]!) { Account { accounts(accountIds: $ids) { id displayName } } }"
 	var data struct {

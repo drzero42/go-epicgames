@@ -306,7 +306,7 @@ type Profile struct {
 	// Avatar holds the addresses of the player's picture in three sizes.
 	Avatar *Avatar `json:"avatar"`
 	// Privacy is given to the player the profile belongs to only: it is nil
-	// when anyone else asks.
+	// when anyone else asks, and when Epic failed to give it.
 	Privacy *ProfilePrivacy `json:"privacy"`
 }
 
@@ -328,7 +328,12 @@ type ProfilePrivacy struct {
 // and picture are given whatever the player's privacy level, and without a
 // sign-in too. An account id that belongs to nobody fails with an error
 // that is [ErrNotFound].
+//
+// When the store sends errors beside the profile, what came of it is
+// returned with an error that is [ErrPartial] and holds what Epic said about
+// each failure. A piece that failed is empty.
 func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profile, error) {
+	const name = "player profile"
 	const query = "query ($id: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
 		"epicAccountId displayName avatar { small medium large } privacy { accessLevel } } } }"
 	var data struct {
@@ -336,13 +341,18 @@ func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profi
 			PlayerProfile *Profile `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	if err := c.graphql(ctx, s, "player profile", query, map[string]any{"id": accountID}, &data); err != nil {
+	err := c.graphql(ctx, s, name, query, map[string]any{"id": accountID}, &data)
+	profile := data.PlayerProfile.PlayerProfile
+	if answer := beside(err); answer != nil && profile != nil {
+		return *profile, ranToEnd(name, answer.GraphQL, true)
+	}
+	if err != nil {
 		return Profile{}, err
 	}
-	if data.PlayerProfile.PlayerProfile == nil {
-		return Profile{}, unexpectedAnswer(ServiceStore, "player profile", errors.New("the answer has no profile and no error"))
+	if profile == nil {
+		return Profile{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no profile and no error"))
 	}
-	return *data.PlayerProfile.PlayerProfile, nil
+	return *profile, nil
 }
 
 // ProfileAchievements is Epic's answer about a player's progress in one
@@ -367,13 +377,18 @@ type ProfileAchievements struct {
 // The game is named by the ProductID of its [GameAchievements], not by its
 // namespace. An account id that belongs to nobody fails with an error that
 // is [ErrNotFound].
+//
+// The record is given whole or not at all: when the store sends errors, the
+// call returns the error alone, never [ErrPartial]. A field Epic fails for
+// inside the record has been seen to take the whole record with it.
 func (c *Client) ProfileAchievementTotals(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
 	return c.profileAchievements(ctx, s, "profile achievement totals", accountID, productID, playerTotalsSelection)
 }
 
 // ProfileAchievements reads any player's progress in one game, as
 // [Client.ProfileAchievementTotals] does, with every achievement the player
-// has unlocked and when.
+// has unlocked and when. It fails as that call does, never with
+// [ErrPartial].
 func (c *Client) ProfileAchievements(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
 	return c.profileAchievements(ctx, s, "profile achievements", accountID, productID, playerListSelection)
 }

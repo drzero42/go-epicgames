@@ -592,10 +592,10 @@ func profile(ctx context.Context, a *app, c *epicgames.Client, args []string) er
 		return err
 	}
 	p, err := c.Profile(ctx, s, args[0])
-	if err != nil {
+	if err != nil && !errors.Is(err, epicgames.ErrPartial) {
 		return err
 	}
-	return a.print(p)
+	return a.printWith(p, 1, err)
 }
 
 func profileAchievements(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
@@ -639,10 +639,7 @@ func wishlist(ctx context.Context, a *app, c *epicgames.Client, args []string) e
 		return err
 	}
 	items, err := c.Wishlist(ctx, s, epicgames.WishlistParams{Offers: *withOffers, Country: *country})
-	if err != nil {
-		return err
-	}
-	return a.print(items)
+	return a.printWith(items, len(items), err)
 }
 
 func account(ctx context.Context, a *app, c *epicgames.Client, args []string) error {

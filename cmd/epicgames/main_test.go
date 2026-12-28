@@ -56,6 +56,17 @@ func newFakeEpic(t *testing.T) *fakeEpic {
 					"errors":[{"message":"Request failed with status code 404","path":["Catalog","n1"],"status":404}]}`)
 				return
 			}
+			if strings.Contains(string(body), "wishlistItems") {
+				io.WriteString(w, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"id":"w1","offerId":"offer-1","namespace":"ns",
+					"created":"2026-01-02T15:04:05.678Z","updated":"2026-01-02T15:04:05.678Z","offer":null}]}}},
+					"errors":[{"message":"socket hang up","path":["Wishlist","wishlistItems","elements",0,"offer"],"status":500}]}`)
+				return
+			}
+			if strings.Contains(string(body), "playerProfile") {
+				io.WriteString(w, `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2","displayName":"Other","avatar":null,"privacy":null}}},
+					"errors":[{"message":"socket hang up","path":["PlayerProfile","playerProfile","avatar"],"status":500}]}`)
+				return
+			}
 			io.WriteString(w, `{"data":{"Achievement":{"n0":{"productId":"p","sandboxId":"ns1","totalAchievements":3,"totalProductXP":30,"achievementSets":[]}}}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -209,6 +220,21 @@ func TestPricesListsWhatEpicAnsweredInTheOrderAsked(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].ID != "here" || got[0].Offer == nil || got[1].ID != "gone" || got[1].Offer != nil {
 		t.Errorf("printed %s, want the offer Epic has and null for the one it does not", stdout)
+	}
+}
+
+func TestAPartialAnswerIsPrintedWithTheError(t *testing.T) {
+	f := newFakeEpic(t)
+	path := filepath.Join(t.TempDir(), "signin.json")
+	writeSignIn(t, path, time.Now().Add(10*time.Hour))
+	for want, args := range map[string][]string{
+		"offer-1": {"wishlist", "-offers"},
+		"Other":   {"profile", "account-2"},
+	} {
+		code, stdout, stderr := f.invoke(t, path, "", args...)
+		if code == 0 || !strings.Contains(stdout, want) || !strings.Contains(stderr, "socket hang up") {
+			t.Errorf("%v: exit %d, printed %q and %q, want what came and the error", args, code, stdout, stderr)
+		}
 	}
 }
 

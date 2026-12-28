@@ -600,6 +600,95 @@ func TestWishlistAsksForOnlyWhatTheCallerChose(t *testing.T) {
 	}
 }
 
+func TestAProfileMissingAPieceIsAPartialAnswer(t *testing.T) {
+	profile := `{"epicAccountId":"account-2","displayName":"Other","avatar":null,"privacy":null}`
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"PlayerProfile":{"playerProfile":` + profile + `}},
+			"errors":[{"message":"socket hang up","path":["PlayerProfile","playerProfile","avatar"],"status":500}]}`
+	})
+	p, err := c.Profile(context.Background(), testSignIn(), "account-2")
+	checkKind(t, err, ErrPartial)
+	if p.DisplayName != "Other" || p.Avatar != nil {
+		t.Errorf("got %+v, want the profile without its picture", p)
+	}
+	var e *Error
+	if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Message != "socket hang up" {
+		t.Errorf("err = %v, want what Epic said about the failure", err)
+	}
+
+	profile = "null"
+	p, err = c.Profile(context.Background(), testSignIn(), "account-2")
+	checkKind(t, err, "")
+	if p != (Profile{}) {
+		t.Errorf("got %+v, want no profile", p)
+	}
+}
+
+func TestCallsThatGiveNothingWhenTheStoreSendsErrors(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		var data string
+		switch {
+		case strings.Contains(query, "myAccount"):
+			data = `{"Account":{"myAccount":{"id":"account-1","displayName":"Player One","externalAuths":null}}}`
+		case strings.Contains(query, "accounts("):
+			data = `{"Account":{"accounts":[{"id":"account-1","displayName":"Player One"},{"id":"account-2","displayName":null}]}}`
+		default:
+			data = `{"PlayerProfile":{"playerProfile":{"productAchievements":null}}}`
+		}
+		return http.StatusOK, `{"data":` + data + `,"errors":[{"message":"socket hang up","path":["somewhere"],"status":500}]}`
+	})
+	ctx := context.Background()
+
+	me, err := c.MyAccount(ctx, testSignIn())
+	checkKind(t, err, "")
+	if me.ID != "" {
+		t.Errorf("MyAccount gave %+v beside the error", me)
+	}
+	names, err := c.Accounts(ctx, SignIn{}, []string{"account-1", "account-2"})
+	checkKind(t, err, "")
+	if names != nil {
+		t.Errorf("Accounts gave %+v beside the error", names)
+	}
+	for name, call := range map[string]func(context.Context, SignIn, string, string) (ProfileAchievements, error){
+		"ProfileAchievements":      c.ProfileAchievements,
+		"ProfileAchievementTotals": c.ProfileAchievementTotals,
+	} {
+		got, err := call(ctx, SignIn{}, "account-2", "product-1")
+		checkKind(t, err, "")
+		if got != (ProfileAchievements{}) {
+			t.Errorf("%s gave %+v beside the error", name, got)
+		}
+	}
+}
+
+func TestAWishlistMissingAnOfferIsAPartialAnswer(t *testing.T) {
+	const entry = `{"id":"w%d","offerId":"offer-%d","namespace":"ns","created":"2026-01-02T15:04:05.678Z","updated":"2026-01-03T15:04:05.678Z","offer":%s}`
+	wishlist := `{"elements":[` + fmt.Sprintf(entry, 1, 1, "null") + "," + fmt.Sprintf(entry, 2, 2, `{"id":"offer-2","namespace":"ns","title":"Two"}`) + `]}`
+	status := http.StatusInternalServerError
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Wishlist":{"wishlistItems":` + wishlist + `}},
+			"errors":[{"message":"no offer","path":["Wishlist","wishlistItems","elements",0,"offer"],"status":` + fmt.Sprint(status) + `}]}`
+	})
+	// An offer Epic says it does not have is no more the whole list missing
+	// than one it failed to get.
+	for _, status = range []int{http.StatusInternalServerError, http.StatusNotFound} {
+		items, err := c.Wishlist(context.Background(), testSignIn(), WishlistParams{Offers: true})
+		checkKind(t, err, ErrPartial)
+		if len(items) != 2 || items[0].OfferID != "offer-1" || items[0].Offer != nil || items[1].Offer == nil || items[1].Offer.Title != "Two" {
+			t.Errorf("got %+v, want both entries, the first without its offer", items)
+		}
+	}
+
+	status = http.StatusInternalServerError
+	for _, wishlist = range []string{"null", `{"elements":[]}`} {
+		items, err := c.Wishlist(context.Background(), testSignIn(), WishlistParams{Offers: true})
+		checkKind(t, err, "")
+		if len(items) != 0 {
+			t.Errorf("got %+v, want nothing", items)
+		}
+	}
+}
+
 func TestALongMessageFromTheStoreIsCutInTheErrorText(t *testing.T) {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
 		return http.StatusOK, `{"errors":[{"message":"Unexpected error value: { success: false, message: \"` + strings.Repeat("WishlistQuery/wishlistItems: ", 400) +

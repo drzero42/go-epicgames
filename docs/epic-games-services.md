@@ -832,7 +832,15 @@ was null when anyone else asked. The values seen are `PUBLIC`, `FRIENDS` and
 `FRIENDS_OF_FRIENDS`, the last being what a new account has. [validated 2026-12-28]
 
 An account id that belongs to nobody gets a null `playerProfile` and an entry in `errors` with
-`status` 404, in an answer whose own status is 200. [validated 2026-12-28]
+`status` 404, in an answer whose own status is 200. [validated 2026-12-28] A string that is no
+account id, or an empty one, gets the same. [validated 2026-12-28]
+
+A part of the profile that fails does not fail the rest. Asked for the profile and, with an
+empty `productId`, for `productAchievements` in one query, the store gave the name, avatar and
+privacy, a null `productAchievements`, and an entry in `errors` whose `path` led into it.
+[validated 2026-12-28] What failed there was one field inside the record, and it was the whole of
+`productAchievements` that came back null: a record is given whole or not at all. Whether the
+avatar or the privacy can fail on its own is not known.
 
 ## Hours played
 
@@ -879,6 +887,14 @@ offer itself. [validated 2026-12-28]
 [`Catalog.catalogOffer`](#prices-from-the-store) gives, so the fields listed there can be asked
 for here, the price among them. [validated 2026-12-28]
 
+A `country` Epic does not know, such as `ZZ` or a lower-case `dk`, gets a null `price` and no
+error. An empty string gave this account the prices it got for `DK`. [validated 2026-12-28]
+
+Without a sign-in, `wishlistItems` is null and `errors` has an entry with `status` 500 whose
+`path` is `["Wishlist","wishlistItems"]`: nothing came. [validated 2026-12-28] How the store
+answers when it fails for one entry's offer is not known. For a record's `catalogItem` in
+[the library](#library-items-from-the-store) it gives null and an entry in `errors`.
+
 ### Finding a player's account id
 
 The profile is asked for by account id. The account service gives the id for a display name:
@@ -906,6 +922,16 @@ name. [validated 2026-12-28]
 account, to another player and to nobody signed in alike, but with only `id` and `displayName`
 filled: the other fields were null and `externalAuths` was empty. [validated 2026-12-28] So it
 turns an account id into a display name without a sign-in.
+
+An id that belongs to nobody, a string that is no account id, an empty one and a null are each
+left out of the list, without an error, and the accounts that exist are given. When none exists
+the list is empty. Of 1001 ids in one request, the one that existed was given.
+[validated 2026-12-28]
+
+Without a sign-in, `myAccount` is not an error: it is a record with every field null and
+`externalAuths` empty. [validated 2026-12-28] How the store answers when it fails for part of
+`myAccount`, or for some of the `accounts`, is not known: no entry in `errors` has been
+about either.
 
 ## A new account, and somebody else's account
 
@@ -1005,6 +1031,12 @@ time until Epic limits the account, for a time nobody knows:
 
 - **Limits in numbers.** Where the limits are for requests sent several at a time, what Epic
   sends with a 429 (a `Retry-After`?), and how long a limit lasts.
+
+**A failure at Epic.** These need Epic to fail, which it does not do on demand:
+
+- **Part of an account or a wishlist.** How the store answers when it fails for part of
+  `myAccount`, for some of the `accounts`, for one wishlist entry's offer, or for a profile's
+  avatar or privacy.
 
 **Asking for each.** Open for as long as anyone cares to guess:
 

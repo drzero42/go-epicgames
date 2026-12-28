@@ -38,7 +38,8 @@ type StoreOffer struct {
 	CustomAttributes []StoreAttribute `json:"customAttributes"`
 
 	// Price is what the offer costs in the country asked for. It is nil
-	// when no country was given.
+	// when no country was given, and when Epic gives no price for it: a
+	// country it does not know gets none, and no error.
 	Price *StorePrice `json:"price,omitempty"`
 }
 
@@ -167,7 +168,7 @@ type WishlistItem struct {
 	// Epic sends them.
 	Order       json.RawMessage `json:"order"`
 	IsFirstTime json.RawMessage `json:"isFirstTime"`
-	// Offer is nil unless asked for.
+	// Offer is nil unless asked for, and when Epic failed to give it.
 	Offer *StoreOffer `json:"offer,omitempty"`
 }
 
@@ -185,6 +186,10 @@ type WishlistParams struct {
 
 // Wishlist reads the signed-in player's wishlist. An account with nothing
 // on its wishlist gets an empty list.
+//
+// When the store sends errors beside the entries, every entry that came is
+// returned with an error that is [ErrPartial] and holds what Epic said about
+// each failure. An entry whose offer was asked for and failed has no Offer.
 func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
 	const name = "wishlist"
 	if err := signedIn(s, name); err != nil {
@@ -214,10 +219,15 @@ func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]Wi
 			} `json:"wishlistItems"`
 		} `json:"Wishlist"`
 	}
-	if err := c.graphql(ctx, s, name, query, variables, &data); err != nil {
+	err := c.graphql(ctx, s, name, query, variables, &data)
+	items := data.Wishlist.WishlistItems.Elements
+	if answer := beside(err); answer != nil {
+		return items, ranToEnd(name, answer.GraphQL, len(items) > 0)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return data.Wishlist.WishlistItems.Elements, nil
+	return items, nil
 }
 
 // StoreLibraryRecord is one record of the account's library as the store's
