@@ -6,8 +6,8 @@ The client is written from this page.
 **Only marked statements are validated.** Each statement is our understanding until the
 prototype has seen Epic do it. A statement Epic confirms gets `[validated YYYY-MM-DD]` after it;
 one Epic contradicts is corrected first. What has been seen so far was seen on one account, with
-several hundred things in its library. [Not yet known](#not-yet-known) lists what we could not
-settle without calling Epic.
+several hundred things in its library. [Not yet known](#not-yet-known) lists what is still open,
+and what it would take to settle it.
 
 ## Client identity
 
@@ -967,27 +967,48 @@ able to tell "Epic changed" from "the player must sign in again".
 
 ## Not yet known
 
-For the prototype to settle:
+What is still open, by what it would take to settle it.
 
-- **Renewal.** Whether a refresh token that has been renewed from ends at some point before its
-  own expiry. It had not after 23 hours 25 minutes. And whether an access token works until the
-  `expires_at` it came with or the later one the check gives after its refresh token was used
-  again.
-- **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good,
-  and whether an expired token and a revoked one look the same.
-- **A PRIVATE id among several.** What `bulk/items` answers when one of several ids is in a
-  `PRIVATE` sandbox.
-- **Unusual library records.** `ue`, `PRIVATE` and records without an `appName` need an account
-  that has them.
+**Time.** The prototype can settle these by waiting:
+
+- **How long an access token works.** Until the `expires_at` it came with, or the later one the
+  check gives after its refresh token was used again. The first can be asked 36 hours after a
+  sign-in was made.
+- **How long a refresh token that has been renewed from works.** Whether it ends at some point
+  before its own expiry. It had not after 23 hours 25 minutes.
+
+**The player.** These need the player to do something at Epic first:
+
+- **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good:
+  the player signs out everywhere, and the stored sign-in is then offered. Whether an expired
+  token looks the same as a revoked one needs a refresh token left for its 365 days.
+- **Getting an authorization code.** The address was used by hand, in a browser, and gave
+  working codes; the prototype has not seen its answer, nor how long a code lasts.
+- **The wishlist.** What `order` and `isFirstTime` hold when they are not null: perhaps after
+  the player has put the wishlist in an order.
+- **A profile only its player may see.** What `accessLevel` holds for the level Only Me.
+
+**Another account.** These need an account, or things on one, that the prototype did not have:
+
+- **Unusual library records.** `ue`, `PRIVATE` and records without an `appName`.
+- **A PRIVATE id.** That the catalog answers 403 for an item in a `PRIVATE` sandbox, and what
+  `bulk/items` answers when one of several ids is in one.
 - **A player's achievement record.** What a partly done achievement and an award look like.
-- **Profiles and friends.** Whether a friend of a friend is given the record at the level that
-  names them, and what `accessLevel` holds for the level Only Me.
-- **The wishlist.** What `order` and `isFirstTime` hold when they are not null.
+- **Friends.** Whether a friend of a friend is given the record at the level that names them.
+- **`corrective_action_required`.** What the refusal looks like, for an account Epic wants
+  something of.
+- **Another client id.** That a sign-in can only be renewed with the id and secret it was made
+  with.
+
+**A rate limit.** No 429 has been seen, and looking for one means sending requests several at a
+time until Epic limits the account, for a time nobody knows:
+
+- **Limits in numbers.** Where the limits are for requests sent several at a time, what Epic
+  sends with a 429 (a `Retry-After`?), and how long a limit lasts.
+
+**Asking for each.** Open for as long as anyone cares to guess:
+
 - **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
   queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
   the fields found can only be found by asking for each. The other services send whole documents,
   and every field in every answer kept from them is on this page. [validated 2026-12-28]
-- **Getting an authorization code.** The address was used by hand, in a browser, and gave
-  working codes; the prototype has not seen its answer, nor how long a code lasts.
-- **Limits in numbers.** Where the limits are for requests sent several at a time, what Epic
-  sends with a 429 (a `Retry-After`?), and how long a limit lasts.
