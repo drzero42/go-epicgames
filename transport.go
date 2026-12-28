@@ -197,7 +197,7 @@ func (c *Client) getJSON(ctx context.Context, r call, v any) error {
 // error: it may hold tokens.
 func decode(r call, body []byte, v any) error {
 	if err := json.Unmarshal(body, v); err != nil {
-		return &Error{Service: r.service, Call: r.name, Status: http.StatusOK, Err: err}
+		return unexpectedAnswer(r.service, r.name, err)
 	}
 	return nil
 }

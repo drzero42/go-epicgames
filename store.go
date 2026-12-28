@@ -421,8 +421,8 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		page.Records[i] = rec.StoreLibraryRecord
 		page.Records[i].Achievements = rec.Achievements.game()
 	}
-	if partly := beside(err); partly != nil {
-		return page, storeFailures(name, partly.GraphQL, len(page.Records) > 0, nil)
+	if answer := beside(err); answer != nil {
+		return page, ranToEnd(name, answer.GraphQL, len(page.Records) > 0)
 	}
 	return page, err
 }
