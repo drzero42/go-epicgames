@@ -30,8 +30,9 @@ const (
 	ErrCorrectiveAction Sentinel = "epicgames: Epic wants the player to accept something on its site first"
 	// ErrUnauthorized: Epic answered 401, so the access token is no longer
 	// accepted and renewing the sign-in is the thing to try. It is also what
-	// a call that needs a sign-in fails with when it is given none: such a
-	// call is not sent to Epic.
+	// a call that needs a sign-in fails with when it is given none, and what
+	// a call that asks by the player's account id fails with when the sign-in
+	// has none: such a call is not sent to Epic.
 	ErrUnauthorized Sentinel = "epicgames: Epic did not accept the access token"
 	// ErrForbidden: the sign-in is good but may not read what was asked for,
 	// such as another account's entitlements.

@@ -146,7 +146,7 @@ func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string
 		shared["c"] = country
 	}
 	offers := make(map[OfferRef]*StoreOffer, len(refs))
-	err := askEach(ctx, c, s, name, q, len(refs), shared,
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(refs), shared,
 		func(variables map[string]any, alias, thing int) {
 			variables[fmt.Sprintf("ns%d", alias)] = refs[thing].Namespace
 			variables[fmt.Sprintf("id%d", alias)] = refs[thing].ID
@@ -196,9 +196,6 @@ type WishlistParams struct {
 // no longer has is not known.
 func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
 	const name = "wishlist"
-	if err := signedIn(s, name); err != nil {
-		return nil, err
-	}
 	decl, offer := "", ""
 	variables := map[string]any{}
 	if p.Offers {
@@ -223,7 +220,7 @@ func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]Wi
 			} `json:"wishlistItems"`
 		} `json:"Wishlist"`
 	}
-	err := c.graphql(ctx, s, name, query, variables, &data)
+	err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, variables, &data)
 	items := data.Wishlist.WishlistItems.Elements
 	if answer := beside(err); answer != nil {
 		return items, ranToEnd(name, answer.GraphQL, len(items) > 0)
@@ -372,6 +369,10 @@ const storeCatalogItemSelection = "id namespace title description longDescriptio
 	"releaseInfo { appId platform dateAdded } customAttributes { key value type } " +
 	"mainGameItem { id } dlcItemList { id } offers { id namespace }"
 
+// storeLibrary is the name of the store's library calls, by the page and
+// whole.
+const storeLibrary = "store library"
+
 // StoreLibraryPage reads one page of the account's library from the store:
 // the first when cursor is empty, otherwise the one the cursor of the page
 // before leads to.
@@ -380,10 +381,6 @@ const storeCatalogItemSelection = "id namespace title description longDescriptio
 // some records' catalog items: the page is then returned with an error that
 // is [ErrPartial], and those records have no CatalogItem.
 func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, error) {
-	const name = "store library"
-	if err := signedIn(s, name); err != nil {
-		return StoreLibraryPage{}, err
-	}
 	selection := "namespace catalogItemId appName productId sandboxName sandboxType recordType " +
 		"acquisitionDate availableDate dependencies { namespace catalogItemId }"
 	if p.CatalogItem {
@@ -399,7 +396,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		// strings too.
 		list, err := json.Marshal(p.IncludeNamespaces)
 		if err != nil {
-			return StoreLibraryPage{}, fmt.Errorf("epicgames: store library: %w", err)
+			return StoreLibraryPage{}, fmt.Errorf("epicgames: %s: %w", storeLibrary, err)
 		}
 		args += ", params: { includeNs: " + string(list) + " }"
 	}
@@ -424,7 +421,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 			} `json:"libraryItems"`
 		} `json:"Library"`
 	}
-	err := c.graphql(ctx, s, name, query, variables, &data)
+	err := c.graphql(ctx, call{name: storeLibrary, signIn: s, needs: needsSignIn}, query, variables, &data)
 	items := data.Library.LibraryItems
 	page := StoreLibraryPage{
 		Records:    make([]StoreLibraryRecord, len(items.Records)),
@@ -436,7 +433,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		page.Records[i].Achievements = rec.Achievements.game()
 	}
 	if answer := beside(err); answer != nil {
-		return page, ranToEnd(name, answer.GraphQL, len(page.Records) > 0)
+		return page, ranToEnd(storeLibrary, answer.GraphQL, len(page.Records) > 0)
 	}
 	return page, err
 }
@@ -454,7 +451,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 // whole, the records of the pages before it are returned with the error,
 // which is not [ErrPartial].
 func (c *Client) StoreLibrary(ctx context.Context, s SignIn, p StoreLibraryParams) ([]StoreLibraryRecord, error) {
-	return follow(ServiceStore, "store library", func(cursor string) ([]StoreLibraryRecord, string, error) {
+	return follow(ServiceStore, storeLibrary, func(cursor string) ([]StoreLibraryRecord, string, error) {
 		page, err := c.StoreLibraryPage(ctx, s, p, cursor)
 		return page.Records, page.NextCursor, err
 	})

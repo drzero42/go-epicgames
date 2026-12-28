@@ -41,14 +41,12 @@ type AssetMetadata struct {
 // A platform the account has nothing for, or one that does not exist, gives
 // an empty list and no error.
 func (c *Client) LauncherAssets(ctx context.Context, s SignIn, platform string) ([]Asset, error) {
-	if err := signedIn(s, "launcher assets"); err != nil {
-		return nil, err
-	}
 	r := call{
 		service: ServiceLauncher,
 		name:    "launcher assets",
 		url:     c.endpoints.Launcher + "/launcher/api/public/assets/" + url.PathEscape(platform) + "?label=Live",
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}
 	body, err := c.send(ctx, get(r))
 	if err != nil {
@@ -111,12 +109,12 @@ type LibraryPage struct {
 	StateToken string
 }
 
+// libraryItems is the name of the library's calls, by the page and whole.
+const libraryItems = "library items"
+
 // LibraryPage reads one page of the account's library: the first when
 // cursor is empty, otherwise the one the cursor of the page before leads to.
 func (c *Client) LibraryPage(ctx context.Context, s SignIn, p LibraryParams, cursor string) (LibraryPage, error) {
-	if err := signedIn(s, "library items"); err != nil {
-		return LibraryPage{}, err
-	}
 	// Without includeMetadata the answer has no cursor, and the pages after
 	// the first cannot be reached.
 	q := url.Values{"includeMetadata": {"true"}}
@@ -137,9 +135,10 @@ func (c *Client) LibraryPage(ctx context.Context, s SignIn, p LibraryParams, cur
 	}
 	r := call{
 		service: ServiceLibrary,
-		name:    "library items",
+		name:    libraryItems,
 		url:     c.endpoints.Library + "/library/api/public/items?" + q.Encode(),
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}
 	var doc struct {
 		Records          []json.RawMessage `json:"records"`
@@ -169,7 +168,7 @@ func (c *Client) LibraryPage(ctx context.Context, s SignIn, p LibraryParams, cur
 // When a page fails, the records of the pages before it are returned with
 // the error.
 func (c *Client) Library(ctx context.Context, s SignIn, p LibraryParams) ([]LibraryRecord, error) {
-	return follow(ServiceLibrary, "library items", func(cursor string) ([]LibraryRecord, string, error) {
+	return follow(ServiceLibrary, libraryItems, func(cursor string) ([]LibraryRecord, string, error) {
 		page, err := c.LibraryPage(ctx, s, p, cursor)
 		return page.Records, page.NextCursor, err
 	})
@@ -211,17 +210,18 @@ const entitlementsPerRequest = 1000
 
 // EntitlementsPage reads count of the account's entitlements, starting at
 // number start, counted from 0. A page shorter than count is the last.
+//
+// The account is the one the sign-in's AccountID names: a sign-in without
+// one fails with an error that is [ErrUnauthorized], without asking Epic.
 func (c *Client) EntitlementsPage(ctx context.Context, s SignIn, start, count int) ([]Entitlement, error) {
-	if err := signedIn(s, "entitlements"); err != nil {
-		return nil, err
-	}
 	q := url.Values{"start": {strconv.Itoa(start)}, "count": {strconv.Itoa(count)}}
 	r := call{
 		service: ServiceEntitlement,
 		name:    "entitlements",
 		url: c.endpoints.Entitlement + "/entitlement/api/account/" + url.PathEscape(s.AccountID) +
 			"/entitlements?" + q.Encode(),
-		auth: bearer(s),
+		signIn: s,
+		needs:  needsAccountID,
 	}
 	body, err := c.send(ctx, get(r))
 	if err != nil {
@@ -231,6 +231,7 @@ func (c *Client) EntitlementsPage(ctx context.Context, s SignIn, start, count in
 }
 
 // Entitlements reads all the account's entitlements, a thousand a request.
+// It needs the sign-in's AccountID, as [Client.EntitlementsPage] does.
 //
 // When a request fails, the entitlements of the requests before it are
 // returned with the error.
@@ -266,15 +267,16 @@ func (p Playtime) Duration() time.Duration { return time.Duration(p.TotalTime) *
 
 // Playtime reads how long the account has played each game, in one request.
 // Only games that have been played are listed.
+//
+// The account is the one the sign-in's AccountID names: a sign-in without
+// one fails with an error that is [ErrUnauthorized], without asking Epic.
 func (c *Client) Playtime(ctx context.Context, s SignIn) ([]Playtime, error) {
-	if err := signedIn(s, "hours played"); err != nil {
-		return nil, err
-	}
 	r := call{
 		service: ServiceLibrary,
 		name:    "hours played",
 		url:     c.endpoints.Library + "/library/api/public/playtime/account/" + url.PathEscape(s.AccountID) + "/all",
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsAccountID,
 	}
 	body, err := c.send(ctx, get(r))
 	if err != nil {

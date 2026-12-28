@@ -16,7 +16,10 @@ import (
 //
 // The zero SignIn is no sign-in. A call that needs none, and says so, can be
 // given it; any other call given it fails with an error that is
-// [ErrUnauthorized], without asking Epic.
+// [ErrUnauthorized], without asking Epic. So does a call that asks by the
+// player's account id, and says so, given a SignIn without an AccountID.
+// [Client.CatalogItems] and the calls for the achievements of a list of
+// games make no request for an empty list, and then do not fail.
 type SignIn struct {
 	// AccessToken is sent with every call. It works until ExpiresAt.
 	AccessToken string    `json:"access_token"`
@@ -94,10 +97,11 @@ func (c *Client) SignIn(ctx context.Context, code string) (SignIn, error) {
 // accepts fails with an error that is [ErrSignInAgain], and so does a sign-in
 // without one, which is not sent to Epic.
 func (c *Client) Renew(ctx context.Context, s SignIn) (SignIn, error) {
+	const name = "renew the sign-in"
 	if s.RefreshToken == "" {
-		return SignIn{}, &notSentError{call: "renew the sign-in", why: "the sign-in has no refresh token", kind: ErrSignInAgain}
+		return SignIn{}, &notSentError{call: name, why: "the sign-in has no refresh token", kind: ErrSignInAgain}
 	}
-	return c.token(ctx, "renew the sign-in", url.Values{
+	return c.token(ctx, name, url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {s.RefreshToken},
 		"token_type":    {"eg1"},
@@ -120,13 +124,13 @@ func (c *Client) Fresh(ctx context.Context, s SignIn) (fresh SignIn, renewed boo
 }
 
 func (c *Client) token(ctx context.Context, name string, form url.Values) (SignIn, error) {
-	basic := base64.StdEncoding.EncodeToString([]byte(c.identity.ClientID + ":" + c.identity.ClientSecret))
 	r := call{
 		service:     ServiceAccount,
 		name:        name,
 		method:      http.MethodPost,
 		url:         c.endpoints.Account + "/account/api/oauth/token",
-		auth:        "Basic " + basic,
+		needs:       needsNothing,
+		basic:       base64.StdEncoding.EncodeToString([]byte(c.identity.ClientID + ":" + c.identity.ClientSecret)),
 		contentType: "application/x-www-form-urlencoded",
 		body:        []byte(form.Encode()),
 	}
@@ -168,31 +172,18 @@ type Verification struct {
 // Verify asks Epic whether the sign-in's access token is good, and what it
 // is for.
 func (c *Client) Verify(ctx context.Context, s SignIn) (Verification, error) {
-	const name = "check the sign-in"
-	if err := signedIn(s, name); err != nil {
-		return Verification{}, err
-	}
 	var v Verification
 	err := c.getJSON(ctx, call{
 		service: ServiceAccount,
-		name:    name,
+		name:    "check the sign-in",
 		url:     c.endpoints.Account + "/account/api/oauth/verify",
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}, &v)
 	if err != nil {
 		return Verification{}, err
 	}
 	return v, nil
-}
-
-// signedIn fails a call that needs a sign-in when it is given one without an
-// access token, such as the zero SignIn. Epic refuses such a call or, worse,
-// answers it with nothing, so it is not sent.
-func signedIn(s SignIn, name string) error {
-	if s.AccessToken != "" {
-		return nil
-	}
-	return &notSentError{call: name, why: "it needs a sign-in and was given none", kind: ErrUnauthorized}
 }
 
 // notSentError is a call the client did not send to Epic, because the

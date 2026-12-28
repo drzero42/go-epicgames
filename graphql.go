@@ -11,10 +11,11 @@ import (
 )
 
 // graphql sends one query to the store's GraphQL service and decodes the
-// data of the answer into data. An answer with errors is an [*Error]; data
-// is still filled with whatever came beside them. An answer with neither is
-// an error too.
-func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, variables map[string]any, data any) error {
+// data of the answer into data. r holds the call's name, its sign-in and
+// what it needs of it; the rest of r is filled in here. An answer with
+// errors is an [*Error]; data is still filled with whatever came beside
+// them. An answer with neither is an error too.
+func (c *Client) graphql(ctx context.Context, r call, query string, variables map[string]any, data any) error {
 	if variables == nil {
 		variables = map[string]any{}
 	}
@@ -23,17 +24,13 @@ func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, vari
 		Variables map[string]any `json:"variables"`
 	}{query, variables})
 	if err != nil {
-		return fmt.Errorf("epicgames: %s: %w", name, err)
+		return fmt.Errorf("epicgames: %s: %w", r.name, err)
 	}
-	r := call{
-		service:     ServiceStore,
-		name:        name,
-		method:      http.MethodPost,
-		url:         c.endpoints.Store,
-		auth:        bearer(s),
-		contentType: "application/json",
-		body:        body,
-	}
+	r.service = ServiceStore
+	r.method = http.MethodPost
+	r.url = c.endpoints.Store
+	r.contentType = "application/json"
+	r.body = body
 	answer, err := c.send(ctx, r)
 	if err != nil {
 		return err
@@ -203,15 +200,15 @@ func aliasOf(g GraphQLError, top string) (string, bool) {
 }
 
 // askEach asks q of n things, as many a request as fit, and hands each
-// answer to keep: nil where Epic answered null. set puts the variables of
-// one thing, asked under one alias, into a request's variables, which start
-// as shared.
+// answer to keep: nil where Epic answered null. r is what every request is
+// made from, as graphql takes it. set puts the variables of one thing, asked
+// under one alias, into a request's variables, which start as shared.
 //
 // When the store answers a request with data and errors both, the things
 // the errors are about are not kept, the rest are, and the asking goes on.
 // The error returned at the end holds those errors. A request that fails
 // whole ends the asking.
-func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q aliased, n int,
+func askEach[T any](ctx context.Context, c *Client, r call, q aliased, n int,
 	shared map[string]any, set func(variables map[string]any, alias, thing int), keep func(thing int, answer *T),
 ) error {
 	perRequest := q.fit()
@@ -227,11 +224,11 @@ func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q ali
 			set(variables, a, start+a)
 		}
 		var data map[string]map[string]*T
-		err := c.graphql(ctx, s, name, q.query(size), variables, &data)
+		err := c.graphql(ctx, r, q.query(size), variables, &data)
 		answers := data[q.top]
 		partly := beside(err)
 		if err != nil && (partly == nil || answers == nil) {
-			return cutShort(name, failed, err)
+			return cutShort(r.name, failed, err)
 		}
 
 		bad := map[string]bool{}
@@ -260,11 +257,11 @@ func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q ali
 			}
 		}
 		if lost > 0 {
-			return cutShort(name, failed, unexpectedAnswer(ServiceStore, name,
+			return cutShort(r.name, failed, unexpectedAnswer(ServiceStore, r.name,
 				fmt.Errorf("the answer leaves out %d of the %d things asked for, without an error for them", lost, size)))
 		}
 	}
-	return ranToEnd(name, failed, kept)
+	return ranToEnd(r.name, failed, kept)
 }
 
 // follow reads a list page by page. page reads the page a cursor leads to,

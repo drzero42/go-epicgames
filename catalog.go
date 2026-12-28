@@ -163,9 +163,6 @@ const maxCatalogURL = 12000
 // address holds, about three hundred. When a request fails, the items of the
 // requests before it are returned with the error.
 func (c *Client) CatalogItems(ctx context.Context, s SignIn, namespace string, ids []string, p CatalogParams) (map[string]CatalogItem, error) {
-	if err := signedIn(s, "catalog items"); err != nil {
-		return nil, err
-	}
 	q := url.Values{}
 	if p.DLCDetails {
 		q.Set("includeDLCDetails", "true")
@@ -201,7 +198,7 @@ func (c *Client) CatalogItems(ctx context.Context, s SignIn, namespace string, i
 		}
 		ids = ids[n:]
 
-		r := call{service: ServiceCatalog, name: "catalog items", url: address, auth: bearer(s)}
+		r := call{service: ServiceCatalog, name: "catalog items", url: address, signIn: s, needs: needsSignIn}
 		var raws map[string]json.RawMessage
 		if err := c.getJSON(ctx, r, &raws); err != nil {
 			return items, err
@@ -364,9 +361,6 @@ const offersPerRequest = 1000
 // OffersPage reads count of a namespace's offers, starting at number start,
 // counted from 0.
 func (c *Client) OffersPage(ctx context.Context, s SignIn, namespace string, p OfferParams, start, count int) (OfferPage, error) {
-	if err := signedIn(s, "offers"); err != nil {
-		return OfferPage{}, err
-	}
 	q := url.Values{"start": {strconv.Itoa(start)}, "count": {strconv.Itoa(count)}}
 	if p.Country != "" {
 		q.Set("country", p.Country)
@@ -378,7 +372,8 @@ func (c *Client) OffersPage(ctx context.Context, s SignIn, namespace string, p O
 		service: ServiceCatalog,
 		name:    "offers",
 		url:     c.endpoints.Catalog + "/catalog/api/shared/namespace/" + url.PathEscape(namespace) + "/offers?" + q.Encode(),
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}
 	var doc struct {
 		Elements []json.RawMessage `json:"elements"`

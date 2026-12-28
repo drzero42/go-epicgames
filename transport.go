@@ -21,20 +21,59 @@ type call struct {
 	name   string
 	method string
 	url    string
-	// auth is the whole Authorization header; empty sends none.
-	auth string
+	// signIn is the sign-in the request is made with, and needs what the
+	// request cannot do without. The Authorization header comes from signIn
+	// when the request is sent, so nothing else has to be done to send it or
+	// to have a request without one refused.
+	signIn SignIn
+	needs  need
+	// basic is what a request for a new sign-in has in place of one: the
+	// client id and secret, encoded.
+	basic string
 	// contentType and body are set for a POST.
 	contentType string
 	body        []byte
 }
 
-// bearer is the Authorization header for a sign-in, or empty for the zero
-// sign-in: the calls Epic answers without one are made without the header.
-func bearer(s SignIn) string {
-	if s.AccessToken == "" {
-		return ""
+// need is what a request needs of the sign-in it is made with.
+type need int
+
+const (
+	// needsSignIn is the zero value, so a request that does not say what it
+	// needs is refused without a sign-in, not sent.
+	needsSignIn need = iota
+	// needsAccountID is for a request with the sign-in's account id in its
+	// address or variables. It needs the sign-in too.
+	needsAccountID
+	// needsNothing is for a request Epic answers without a sign-in. One it is
+	// given is still sent.
+	needsNothing
+)
+
+// refusal is why the request cannot be sent, or nil. Epic refuses a request
+// that lacks what it needs or, worse, answers it with nothing.
+func (r call) refusal() error {
+	switch {
+	case r.needs == needsNothing:
+		return nil
+	case r.signIn.AccessToken == "":
+		return &notSentError{call: r.name, why: "it needs a sign-in and was given none", kind: ErrUnauthorized}
+	case r.needs == needsAccountID && r.signIn.AccountID == "":
+		return &notSentError{call: r.name, why: "the sign-in has no account id", kind: ErrUnauthorized}
 	}
-	return "bearer " + s.AccessToken
+	return nil
+}
+
+// authorization is the request's Authorization header, or empty for a
+// request made without one.
+func (r call) authorization() string {
+	switch {
+	case r.basic != "":
+		return "Basic " + r.basic
+	case r.signIn.AccessToken != "":
+		return "bearer " + r.signIn.AccessToken
+	}
+	return ""
 }
 
 // The waits between tries when Epic limits the requests and does not say how
@@ -52,7 +91,13 @@ const (
 // Epic answers 429 it waits, for as long as a Retry-After header says or for
 // a time of its own, and tries again, for as long as the client's patience
 // and ctx allow.
+//
+// A request that lacks what it needs of its sign-in is refused before any of
+// that. This is the only place that checks.
 func (c *Client) send(ctx context.Context, r call) ([]byte, error) {
+	if err := r.refusal(); err != nil {
+		return nil, err
+	}
 	pace := c.pacers[r.service]
 	var waited time.Duration
 	for try := 0; ; try++ {
@@ -107,8 +152,8 @@ func (c *Client) roundTrip(ctx context.Context, r call) (int, http.Header, []byt
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "application/json")
-	if r.auth != "" {
-		req.Header.Set("Authorization", r.auth)
+	if auth := r.authorization(); auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	if r.contentType != "" {
 		req.Header.Set("Content-Type", r.contentType)

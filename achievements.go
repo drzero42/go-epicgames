@@ -151,7 +151,7 @@ func (c *Client) gameAchievements(ctx context.Context, s SignIn, name, locale st
 		selection: selection,
 	}
 	games := make(map[string]*GameAchievements, len(namespaces))
-	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"l": locale},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(namespaces), map[string]any{"l": locale},
 		func(variables map[string]any, alias, thing int) {
 			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
 		},
@@ -251,16 +251,19 @@ func (w wirePlayerRecord) record() PlayerRecord {
 // each failure. When a request fails whole, the games of the requests before
 // it are returned with the error, which is not [ErrPartial].
 //
-// Epic gives a record to the player it belongs to only. Another player's is
-// read with [Client.ProfileAchievementTotals].
+// Epic gives a record to the player it belongs to only, asked for by the
+// sign-in's AccountID: a sign-in without one fails with [ErrUnauthorized],
+// without asking Epic. Another player's record is read with
+// [Client.ProfileAchievementTotals].
 func (c *Client) PlayerAchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
 	return c.playerRecords(ctx, s, "player achievement totals", namespaces, playerTotalsSelection)
 }
 
 // PlayerAchievements reads the signed-in player's progress in each
 // namespace's game, as [Client.PlayerAchievementTotals] does, with every
-// achievement the player has unlocked and when. It fails as that call does,
-// with [ErrPartial] when Epic fails for some of the games.
+// achievement the player has unlocked and when. It needs the sign-in's
+// AccountID and fails as that call does, with [ErrPartial] when Epic fails
+// for some of the games.
 func (c *Client) PlayerAchievements(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
 	return c.playerRecords(ctx, s, "player achievements", namespaces, playerListSelection)
 }
@@ -272,9 +275,6 @@ type wirePlayerRecords struct {
 }
 
 func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, namespaces []string, selection string) (map[string][]PlayerRecord, error) {
-	if err := signedIn(s, name); err != nil {
-		return nil, err
-	}
 	q := aliased{
 		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox", shared: "$a: String!",
 		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
@@ -282,7 +282,7 @@ func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, names
 		selection: "records { " + selection + " }",
 	}
 	records := make(map[string][]PlayerRecord, len(namespaces))
-	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"a": s.AccountID},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsAccountID}, q, len(namespaces), map[string]any{"a": s.AccountID},
 		func(variables map[string]any, alias, thing int) {
 			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
 		},
@@ -343,7 +343,7 @@ func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profi
 			PlayerProfile *Profile `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	err := c.graphql(ctx, s, name, query, map[string]any{"id": accountID}, &data)
+	err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"id": accountID}, &data)
 	profile := data.PlayerProfile.PlayerProfile
 	if answer := beside(err); answer != nil && profile != nil {
 		return *profile, ranToEnd(name, answer.GraphQL, true)
@@ -409,7 +409,8 @@ func (c *Client) profileAchievements(ctx context.Context, s SignIn, name, accoun
 			} `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	if err := c.graphql(ctx, s, name, query, map[string]any{"id": accountID, "pid": productID}, &data); err != nil {
+	r := call{name: name, signIn: s, needs: needsNothing}
+	if err := c.graphql(ctx, r, query, map[string]any{"id": accountID, "pid": productID}, &data); err != nil {
 		return ProfileAchievements{}, err
 	}
 	profile := data.PlayerProfile.PlayerProfile

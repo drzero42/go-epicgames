@@ -380,3 +380,124 @@ func TestACallThatNeedsASignInIsNotSentWithoutOne(t *testing.T) {
 		t.Errorf("%d requests were made", n)
 	}
 }
+
+func TestACallThatNeedsTheAccountIDIsNotSentWithoutIt(t *testing.T) {
+	// With a pace, a second request to a service would wait: a refused call
+	// takes no turn.
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		t.Errorf("Epic was asked: %s %s", r.Method, r.Path)
+		answer(w, http.StatusOK, `{}`)
+	}, WithPace(ServiceLibrary, time.Second), WithPace(ServiceEntitlement, time.Second), WithPace(ServiceStore, time.Second))
+	ctx := context.Background()
+	s := testSignIn()
+	s.AccountID = ""
+	tests := []struct {
+		method string
+		// says is what the error calls the call.
+		says string
+		call func() error
+	}{
+		{"Playtime", "hours played", func() error { _, err := c.Playtime(ctx, s); return err }},
+		{"EntitlementsPage", "entitlements", func() error { _, err := c.EntitlementsPage(ctx, s, 0, 10); return err }},
+		{"Entitlements", "entitlements", func() error { _, err := c.Entitlements(ctx, s); return err }},
+		{"PlayerAchievements", "player achievements", func() error {
+			_, err := c.PlayerAchievements(ctx, s, names("ns", 100))
+			return err
+		}},
+		{"PlayerAchievementTotals", "player achievement totals", func() error {
+			_, err := c.PlayerAchievementTotals(ctx, s, names("ns", 100))
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			err := tt.call()
+			checkKind(t, err, ErrUnauthorized)
+			for _, want := range []string{tt.says + ":", "not sent", "no account id"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q: %v", want, err)
+				}
+			}
+		})
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
+	}
+	if waits := f.waited(); len(waits) != 0 {
+		t.Errorf("the refused calls waited %v for their turn", waits)
+	}
+}
+
+func TestACallThatNeedsNoSignInIsSentWithoutOne(t *testing.T) {
+	ctx := context.Background()
+	var none SignIn
+	offers := []OfferRef{{Namespace: "ns", ID: "offer"}}
+	const (
+		games   = `{"data":{"Achievement":{"n0":{"productId":null,"achievementSets":[]}}}}`
+		prices  = `{"data":{"Catalog":{"n0":{"id":"offer","namespace":"ns"}}}}`
+		profile = `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2",
+			"productAchievements":{"message":"Request failed with status code 404"}}}}}`
+	)
+	tests := []struct {
+		method string
+		answer string
+		call   func(c *Client) error
+	}{
+		{"Accounts", `{"data":{"Account":{"accounts":[]}}}`, func(c *Client) error {
+			_, err := c.Accounts(ctx, none, []string{"account-2"})
+			return err
+		}},
+		{"Profile", profile, func(c *Client) error { _, err := c.Profile(ctx, none, "account-2"); return err }},
+		{"AchievementTotals", games, func(c *Client) error {
+			_, err := c.AchievementTotals(ctx, none, []string{"ns"})
+			return err
+		}},
+		{"Achievements", games, func(c *Client) error {
+			_, err := c.Achievements(ctx, none, "en", []string{"ns"})
+			return err
+		}},
+		{"StorePrices", prices, func(c *Client) error { _, err := c.StorePrices(ctx, none, "DK", offers); return err }},
+		{"StoreOffers", prices, func(c *Client) error { _, err := c.StoreOffers(ctx, none, "DK", offers); return err }},
+		{"ProfileAchievementTotals", profile, func(c *Client) error {
+			_, err := c.ProfileAchievementTotals(ctx, none, "account-2", "product-1")
+			return err
+		}},
+		{"ProfileAchievements", profile, func(c *Client) error {
+			_, err := c.ProfileAchievements(ctx, none, "account-2", "product-1")
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) { answer(w, http.StatusOK, tt.answer) })
+			if err := tt.call(c); err != nil {
+				t.Fatal(err)
+			}
+			seen := f.seen()
+			if len(seen) != 1 {
+				t.Fatalf("%d requests were made, want 1", len(seen))
+			}
+			if got, sent := seen[0].Header["Authorization"]; sent {
+				t.Errorf("an Authorization header was sent: %q", got)
+			}
+		})
+	}
+}
+
+func TestAnEmptyListAsksEpicNothing(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) { answer(w, http.StatusOK, `{}`) })
+	ctx := context.Background()
+	var none SignIn
+	if items, err := c.CatalogItems(ctx, none, "ns", nil, CatalogParams{}); err != nil || len(items) != 0 {
+		t.Errorf("CatalogItems gave %v, %v", items, err)
+	}
+	if records, err := c.PlayerAchievements(ctx, none, nil); err != nil || len(records) != 0 {
+		t.Errorf("PlayerAchievements gave %v, %v", records, err)
+	}
+	if records, err := c.PlayerAchievementTotals(ctx, none, nil); err != nil || len(records) != 0 {
+		t.Errorf("PlayerAchievementTotals gave %v, %v", records, err)
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
+	}
+}

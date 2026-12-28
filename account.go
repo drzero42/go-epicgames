@@ -20,16 +20,13 @@ type AccountLookup struct {
 // AccountByDisplayName finds the account that has a display name, which is
 // how to get the account id [Client.Profile] is asked by.
 func (c *Client) AccountByDisplayName(ctx context.Context, s SignIn, displayName string) (AccountLookup, error) {
-	const name = "account by display name"
-	if err := signedIn(s, name); err != nil {
-		return AccountLookup{}, err
-	}
 	var a AccountLookup
 	err := c.getJSON(ctx, call{
 		service: ServiceAccount,
-		name:    name,
+		name:    "account by display name",
 		url:     c.endpoints.Account + "/account/api/public/account/displayName/" + url.PathEscape(displayName),
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}, &a)
 	if err != nil {
 		return AccountLookup{}, err
@@ -80,16 +77,13 @@ const storeAccountSelection = "id displayName email country name lastName prefer
 // holds nothing there.
 func (c *Client) MyAccount(ctx context.Context, s SignIn) (StoreAccount, error) {
 	const name = "my account"
-	if err := signedIn(s, name); err != nil {
-		return StoreAccount{}, err
-	}
 	const query = "query { Account { myAccount { " + storeAccountSelection + " } } }"
 	var data struct {
 		Account struct {
 			MyAccount *StoreAccount `json:"myAccount"`
 		} `json:"Account"`
 	}
-	if err := c.graphql(ctx, s, name, query, nil, &data); err != nil {
+	if err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, nil, &data); err != nil {
 		return StoreAccount{}, err
 	}
 	if data.Account.MyAccount == nil {
@@ -118,7 +112,8 @@ func (c *Client) Accounts(ctx context.Context, s SignIn, accountIDs []string) ([
 			Accounts []AccountName `json:"accounts"`
 		} `json:"Account"`
 	}
-	if err := c.graphql(ctx, s, "accounts", query, map[string]any{"ids": accountIDs}, &data); err != nil {
+	r := call{name: "accounts", signIn: s, needs: needsNothing}
+	if err := c.graphql(ctx, r, query, map[string]any{"ids": accountIDs}, &data); err != nil {
 		return nil, err
 	}
 	return data.Account.Accounts, nil
