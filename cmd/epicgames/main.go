@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +77,7 @@ func commands() []command {
 		{"offers", "[-country C] [-locale L] NAMESPACE", "what the store sells in a namespace", offers},
 		{"prices", "-country C NAMESPACE/OFFER...", "what offers cost now", prices},
 		{"store-offers", "[-country C] NAMESPACE/OFFER...", "offers as the store gives them", storeOffers},
+		{"search", "[-country C] [-locale L] [-details] [-count N] [-start N] [FILTER...] KEYWORD...", "search the store; -h lists the filters", search},
 		{"achievements", "[-locale L] [-totals] [-all | NAMESPACE...]", "games' achievements", achievements},
 		{"progress", "[-totals] [-all | NAMESPACE...]", "the player's progress in games' achievements", progress},
 		{"profile", "ACCOUNT", "a player's store profile", profile},
@@ -94,8 +96,8 @@ Usage: epicgames [-signin FILE] [-anonymous] COMMAND [ARGUMENTS]
 
   -signin FILE   the file the sign-in is kept in (default: `+displayPath(defaultSignInPath())+`,
                  or $EPICGAMES_SIGNIN). It is a secret: whoever has it reads the account.
-  -anonymous     ask without a sign-in. Epic answers achievements, prices, profiles and
-                 accounts that way.
+  -anonymous     ask without a sign-in. Epic answers achievements, prices, searches,
+                 profiles and accounts that way.
 
 Commands:
 `)
@@ -623,6 +625,65 @@ func profileAchievements(ctx context.Context, a *app, c *epicgames.Client, args 
 }
 
 // The player.
+
+func search(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
+	fs := a.flags("search")
+	var p epicgames.StoreSearchParams
+	fs.StringVar(&p.Country, "country", "", "the country to give prices for, such as DK; without it there are no prices")
+	fs.StringVar(&p.Locale, "locale", "", "the language of the texts, such as en")
+	fs.BoolVar(&p.Details, "details", false, "give every field of each offer")
+	fs.IntVar(&p.Count, "count", 0, "how many offers a page asks for")
+	start := fs.Int("start", -1, "read one page only, beginning with this offer, counted from 0")
+	fs.StringVar(&p.Namespace, "namespace", "", "only a namespace's offers")
+	fs.StringVar(&p.ItemNamespace, "item-namespace", "", "only offers that grant an item of this namespace")
+	fs.StringVar(&p.Category, "category", "", "only offers in a category, such as games/edition/base")
+	fs.StringVar(&p.OfferType, "type", "", "only offers of a type, such as BASE_GAME")
+	fs.StringVar(&p.Tag, "tag", "", "only offers with a tag, by its id")
+	fs.StringVar(&p.SupportedPlatform, "platform", "", "only offers for a platform, such as Windows")
+	fs.StringVar(&p.Status, "status", "", "only offers with a status, such as SUNSET")
+	fs.StringVar(&p.AllowCountries, "allow-countries", "", "only offers that may be sold in these countries, such as DK,US")
+	optionalBool(fs, &p.OnSale, "on-sale", "only offers on sale, or with =false only the others")
+	optionalBool(fs, &p.FreeGame, "free", "only free games, or with =false only the others")
+	optionalBool(fs, &p.ComingSoon, "coming-soon", "only offers not yet released, or with =false only the others")
+	fs.StringVar(&p.EffectiveDate, "effective-date", "", "only offers with this date in a range, such as [2026-01-01,2026-02-01]")
+	fs.StringVar(&p.ReleaseDate, "release-date", "", "only offers released in a range, such as [2026-01-01,]")
+	fs.StringVar(&p.PriceRange, "price-range", "", "only offers with a price in a range, such as [0,1000]")
+	fs.StringVar(&p.SortBy, "sort-by", "", "the order, such as relevancy, title or releaseDate")
+	fs.StringVar(&p.SortDir, "sort-dir", "", "ASC or DESC")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	p.Keywords = strings.Join(fs.Args(), " ")
+	if p.Keywords == "" {
+		return errUsage
+	}
+	s, err := a.signIn(ctx, c)
+	if err != nil {
+		return err
+	}
+	if *start >= 0 {
+		page, err := c.StoreSearchPage(ctx, s, p, *start)
+		return a.printWith(page, len(page.Offers), err)
+	}
+	offers, err := c.StoreSearch(ctx, s, p)
+	if offers == nil {
+		offers = []epicgames.StoreOffer{} // A search that finds nothing prints an empty list.
+	}
+	return a.printWith(offers, len(offers), err)
+}
+
+// optionalBool defines a flag that sets p to what it is given, and leaves it
+// nil when it is not.
+func optionalBool(fs *flag.FlagSet, p **bool, name, usage string) {
+	fs.BoolFunc(name, usage, func(text string) error {
+		v, err := strconv.ParseBool(text)
+		if err != nil {
+			return err
+		}
+		*p = &v
+		return nil
+	})
+}
 
 func wishlist(ctx context.Context, a *app, c *epicgames.Client, args []string) error {
 	fs := a.flags("wishlist")

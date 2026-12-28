@@ -56,6 +56,11 @@ func newFakeEpic(t *testing.T) *fakeEpic {
 					"errors":[{"message":"Request failed with status code 404","path":["Catalog","n1"],"status":404}]}`)
 				return
 			}
+			if strings.Contains(string(body), "searchStore") {
+				io.WriteString(w, `{"data":{"Catalog":{"searchStore":{"elements":[{"id":"found","namespace":"ns","price":{"totalPrice":{
+					"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}}],"paging":{"start":0,"count":40,"total":90}}}}}`)
+				return
+			}
 			if strings.Contains(string(body), "wishlistItems") {
 				io.WriteString(w, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"id":"w1","offerId":"offer-1","namespace":"ns",
 					"created":"2026-01-02T15:04:05.678Z","updated":"2026-01-02T15:04:05.678Z","offer":null}]}}},
@@ -223,6 +228,28 @@ func TestPricesListsWhatEpicAnsweredInTheOrderAsked(t *testing.T) {
 	}
 }
 
+func TestSearchReadsOnePageWhenToldWhere(t *testing.T) {
+	f := newFakeEpic(t)
+	code, stdout, stderr := f.invoke(t, filepath.Join(t.TempDir(), "none.json"), "",
+		"-anonymous", "search", "-country", "DK", "-count", "40", "-on-sale=false", "-start", "0", "some", "game")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var got struct {
+		Offers []struct{ ID string }
+		Total  int
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("printed %s: %v", stdout, err)
+	}
+	if len(got.Offers) != 1 || got.Offers[0].ID != "found" || got.Total != 90 {
+		t.Errorf("printed %s, want the page with its total", stdout)
+	}
+	if len(f.forms) != 1 || !strings.Contains(f.forms[0], `"keywords":"some game"`) || !strings.Contains(f.forms[0], `"onSale":false`) {
+		t.Errorf("Epic was asked %v", f.forms)
+	}
+}
+
 func TestAPartialAnswerIsPrintedWithTheError(t *testing.T) {
 	f := newFakeEpic(t)
 	path := filepath.Join(t.TempDir(), "signin.json")
@@ -270,6 +297,7 @@ func TestWrongArguments(t *testing.T) {
 		{"assets"},
 		{"prices", "ns/offer"},
 		{"prices", "-country", "DK", "not-an-offer"},
+		{"search"},
 		{"achievements"},
 		{"achievements", "-all", "ns1"},
 	} {

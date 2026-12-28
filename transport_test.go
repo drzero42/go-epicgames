@@ -435,6 +435,7 @@ func TestACallThatNeedsNoSignInIsSentWithoutOne(t *testing.T) {
 	const (
 		games   = `{"data":{"Achievement":{"n0":{"productId":null,"achievementSets":[]}}}}`
 		prices  = `{"data":{"Catalog":{"n0":{"id":"offer","namespace":"ns"}}}}`
+		search  = `{"data":{"Catalog":{"searchStore":{"elements":[],"paging":{"start":0,"count":40,"total":0}}}}}`
 		profile = `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2",
 			"productAchievements":{"message":"Request failed with status code 404"}}}}}`
 	)
@@ -458,6 +459,14 @@ func TestACallThatNeedsNoSignInIsSentWithoutOne(t *testing.T) {
 		}},
 		{"StorePrices", prices, func(c *Client) error { _, err := c.StorePrices(ctx, none, "DK", offers); return err }},
 		{"StoreOffers", prices, func(c *Client) error { _, err := c.StoreOffers(ctx, none, "DK", offers); return err }},
+		{"StoreSearchPage", search, func(c *Client) error {
+			_, err := c.StoreSearchPage(ctx, none, StoreSearchParams{Keywords: "hades"}, 0)
+			return err
+		}},
+		{"StoreSearch", search, func(c *Client) error {
+			_, err := c.StoreSearch(ctx, none, StoreSearchParams{Keywords: "hades"})
+			return err
+		}},
 		{"ProfileAchievementTotals", profile, func(c *Client) error {
 			_, err := c.ProfileAchievementTotals(ctx, none, "account-2", "product-1")
 			return err

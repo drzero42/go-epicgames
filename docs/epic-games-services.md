@@ -647,6 +647,95 @@ for every page of the namespace. `linkedOfferId`, `linkedOfferNs` and `linkedOff
 were null on both. [validated 2026-12-28] The offer has more fields than
 these: the service does not list them, so each was found by asking for it.
 
+### Searching the store
+
+The store's GraphQL service finds offers by title, and needs no sign-in: `Catalog.searchStore`. It
+holds `elements`, a list of offers, and `paging`. [validated 2026-12-28]
+
+An element is the store's own kind of offer, the type
+[`Catalog.catalogOffer`](#prices-from-the-store) gives, so it takes the fields listed there, the
+price among them, and has none of its own. [validated 2026-12-28] The `price` of an element takes a
+`country` of its own, and is null, with no error, for one Epic does not know. [validated 2026-12-28]
+
+No argument must be given. With none, or with `keywords` null or empty, the search finds the whole
+store, about 31,000 offers. [validated 2026-12-28] A search that finds nothing gives an empty `elements`
+and a `total` of 0, with no error. [validated 2026-12-28]
+
+**Paging.** `paging` holds `start`, `count` and `total`, and no other field was found.
+[validated 2026-12-28]
+
+- **`count`** is how many offers a page asks for. A page is 40 offers when it is not given or 0,
+  and never more: 41, 100, 1000 and 5000 each gave 40, and `paging` then says 40. A negative one is
+  refused with `errors.com.epicgames.catalog.invalid_count`. [validated 2026-12-28]
+- **`start`** asks for the page beginning with that offer, counted from 0. A negative one counts as
+  0. [validated 2026-12-28]
+- **The last page** holds fewer offers than `count`, or just as many: it is the one where `start`
+  and `count` together reach `total`. `count` in `paging` stays what was asked for. A page past the
+  last is empty, with no error. Followed 40 at a time, a search with 556 offers gave each of them
+  once. [validated 2026-12-28]
+- **Only the first 10,000** offers found can be read. A `start` for which the page would end past
+  them gives the last 40 of them again, or the last `count`, with no error. `total` is still the
+  whole number, and only `start` in `paging` tells, being lower than the one asked for: 9960 for a
+  `start` of 9961, 10,000 or 31,200. [validated 2026-12-28]
+
+**What is found.** `keywords`, a string, is matched without regard to case, and an offer must have
+all the words: `hades` found six offers and `hades soundtrack` three of them. Near misses count:
+`hadse` found the same six. What is found need not have the word in its title: `supergiant`, a
+developer's name, found that developer's games. [validated 2026-12-28]
+
+**The other arguments** are strings unless said otherwise, and each narrows, orders or words what
+is found: [validated 2026-12-28]
+
+- **`country`:** the country whose prices `priceRange` and an order by price go by. Without one
+  they were the ones for `US`. It did not change what was found or what was on sale. One Epic does
+  not know, such as `ZZ` or an empty string, is refused with
+  `errors.com.epicgames.catalog.invalid_country_code`, and a lower-case `dk` with
+  `errors.com.epicgames.catalog.open_search_error`.
+- **`locale`:** the language of the texts, and of the texts searched: with `de` the descriptions
+  came in German, and `Hexer` found 13 offers where it found one with `en-US`. Without one, and for
+  one Epic does not know, the texts are English.
+- **`namespace`:** the offers of a namespace. Several can be given with `|` between.
+- **`itemNs`:** the offers with an item of that namespace.
+- **`category`:** the offers in a category or one below it: `games` found those in
+  `games/edition/base` too. With `|` between several, an offer in any of them is found.
+- **`offerType`:** one type, written as an offer's `offerType` is. Several, with `|` or a comma
+  between, found nothing.
+- **`tag`:** the offers with a tag, by its `id`. With `|` between several, only the offers that
+  have them all are found.
+- **`supportedPlatform`:** `Windows`, `Android` and `iOS` found offers; `Mac`, `Win32` and
+  `windows` found none. With `|` between several, an offer for any of them is found.
+- **`status`:** `SUNSET` found 160 offers that are not found without it, and `ACTIVE|SUNSET` those
+  and the rest. `ACTIVE`, and a status that does not exist, found what is found without one.
+- **`allowCountries`:** the offers that may be sold in a country. With a comma between several,
+  only the offers that may be sold in all of them are found.
+- **`onSale`, `freeGame` and `comingSoon`,** booleans: true finds the offers that are so and false
+  those that are not. Together the two make the whole.
+- **`effectiveDate` and `releaseDate`:** the offers with that date in a range,
+  `[2026-01-01,2026-02-01]`, where an end can be a time such as `2026-01-01T00:00:00.000Z` and
+  either end can be left out. Anything else is refused with
+  `errors.com.epicgames.catalog.invalid_effective_date`, for either.
+- **`priceRange`:** the offers whose price now, a sale counted, is in a range, in hundredths:
+  `[0,1000]`. `(` and `)` leave an end's own value out, and either end can be left out. Anything
+  else is refused with `errors.com.epicgames.catalog.invalid_price_range`.
+- **`sortBy`:** `relevancy`, `title`, `currentPrice`, `discountPercentage`, `releaseDate`,
+  `pcReleaseDate`, `effectiveDate`, `creationDate`, `lastModifiedDate` and `viewableDate` are
+  taken. Any other tried was refused with `errors.com.epicgames.catalog.invalid_sort_by`.
+- **`sortDir`:** `ASC` or `DESC`, in either case, and `DESC` when not given. Anything else is
+  refused with `errors.com.epicgames.catalog.invalid_sort_dir`.
+
+[validated 2026-12-28]
+
+**Errors.** A search that is refused or fails is a null `searchStore` and an entry in `errors`
+whose `path` is `["Catalog","searchStore"]`, in an answer whose own status is 200. For a refusal the
+entry's `status` is the catalog service's, and `serviceResponse` holds its error. [validated 2026-12-28] A
+search can also take too long: the message is then `CatalogQuery/searchStore: timeout of 2000ms
+exceeded` and the entry's `status` 200. It was seen for pages near the 10,000th offer, and the same
+page was given when asked for again. [validated 2026-12-28]
+
+A search can fail for part of an offer. Asked for each element's `offerMappings`, the store gave
+the offers, a null `offerMappings` on one of them, and an entry in `errors` with `status` 404 whose
+`path` was `["Catalog","searchStore","elements",1,"offerMappings"]`. [validated 2026-12-28]
+
 ## Achievements
 
 Achievements come from the store's GraphQL service, with the store user-agent:
@@ -1052,6 +1141,11 @@ time until Epic limits the account, for a time nobody knows:
 
 **Asking for each.** Open for as long as anyone cares to guess:
 
+- **Arguments of a search without a known effect.** `searchStore` takes `itemId`, `gamePlatform`,
+  `merchantGroup`, `gameType` and `gameMode`, strings, `discountPercentage`, a whole number, and
+  `prePurchase`, a boolean, and with every value tried it found what it finds without them. It
+  takes `storeId`, a string, too, and found nothing with every value tried. Other arguments may
+  exist.
 - **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
   queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
   the fields found can only be found by asking for each. The other services send whole documents,

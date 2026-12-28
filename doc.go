@@ -1,6 +1,6 @@
 // Package epicgames reads a player's Epic Games account: signing in, listing
-// what the account owns, and reading catalog details, offers, prices,
-// achievements, hours played and the wishlist.
+// what the account owns, searching the store, and reading catalog details,
+// offers, prices, achievements, hours played and the wishlist.
 //
 // It is unofficial and the services are not a public API.
 // docs/epic-games-services.md describes how they behave, and the client is

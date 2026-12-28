@@ -1,0 +1,249 @@
+package epicgames
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// StoreSearchParams says what the store is searched for and what of each
+// offer found is asked for. The zero value finds everything in the store and
+// asks for each offer's ID and Namespace alone.
+//
+// Each field but Count and Details narrows, orders or words the result as
+// Epic does it: a value goes to Epic as it is. An empty string, a zero and a
+// nil leave the choice to Epic.
+type StoreSearchParams struct {
+	// Keywords is what to search for. Epic finds offers that have all the
+	// words, near misses of them and more than titles alone: which of the
+	// offers is the one meant is for the caller to say.
+	Keywords string
+	// Country asks for what each offer costs now in that country, such as
+	// "DK", and is the country PriceRange and an order by price go by: Epic
+	// goes by the prices in USD without one. A country Epic does not know
+	// fails the search.
+	Country string
+	// Locale is the language of the offers' texts, such as "de", and also of
+	// the texts Epic searches. Without one, and for one Epic does not know,
+	// they are English.
+	Locale string
+	// Count is how many offers a page asks for. Epic gives 40 at most, also
+	// when asked for more, and 40 when not told.
+	Count int
+	// Details asks for every field a [StoreOffer] has. Without it an offer
+	// comes with its ID, its Namespace and, with a Country, its Price, and
+	// nothing else.
+	Details bool
+
+	// Namespace asks for the offers of a namespace, and ItemNamespace for
+	// those that grant an item of one. Several namespaces are separated by
+	// "|" in Namespace.
+	Namespace     string
+	ItemNamespace string
+	// Category asks for the offers in a category or one below it, such as
+	// "games" or "games/edition/base". Several are separated by "|", and an
+	// offer in any of them is found.
+	Category string
+	// OfferType asks for one type of offer, such as "BASE_GAME".
+	OfferType string
+	// Tag asks for the offers that have a tag, by the tag's ID. Several are
+	// separated by "|", and only an offer that has them all is found.
+	Tag string
+	// SupportedPlatform asks for the offers for a platform: "Windows",
+	// "Android" and "iOS" have been seen to find some. Several are separated
+	// by "|", and an offer for any of them is found.
+	SupportedPlatform string
+	// Status asks for the offers with a status, such as "SUNSET", which are
+	// not found otherwise. Several are separated by "|".
+	Status string
+	// AllowCountries asks for the offers that may be sold in a country.
+	// Several are separated by a comma, and only an offer that may be sold in
+	// them all is found.
+	AllowCountries string
+
+	// OnSale, FreeGame and ComingSoon ask for the offers that are so, or for
+	// those that are not. Nil asks for both.
+	OnSale     *bool
+	FreeGame   *bool
+	ComingSoon *bool
+
+	// EffectiveDate and ReleaseDate ask for the offers with that date in a
+	// range, such as "[2026-01-01,2026-02-01]". Either end can be left out,
+	// and an end can be a time, such as "2026-01-01T00:00:00.000Z".
+	EffectiveDate string
+	ReleaseDate   string
+	// PriceRange asks for the offers whose price now is in a range, such as
+	// "[0,1000]", in the smallest unit of Country's currency. Either end can
+	// be left out, and "(" or ")" leaves an end's own value out.
+	PriceRange string
+
+	// SortBy is what Epic orders the offers by: "relevancy", "title",
+	// "currentPrice", "discountPercentage", "releaseDate", "pcReleaseDate",
+	// "effectiveDate", "creationDate", "lastModifiedDate" and "viewableDate"
+	// are the ones known. Epic refuses one it does not know.
+	SortBy string
+	// SortDir is "ASC" or "DESC". Epic takes it for "DESC" when not told.
+	SortDir string
+}
+
+// StoreSearchPage is one page of what a search of the store found.
+type StoreSearchPage struct {
+	Offers []StoreOffer
+	// Start is the number of the page's first offer among those found,
+	// counted from 0, and Count how many offers Epic gives a page: the last
+	// page can hold fewer. Epic's Start is lower than the one asked for when
+	// that lay past the first 10,000 offers.
+	Start int
+	Count int
+	// Total is how many offers Epic found.
+	Total int
+}
+
+// storeSearch is the name of the store's search calls, by the page and
+// whole.
+const storeSearch = "store search"
+
+// query writes the search for the page that begins at start, with the
+// arguments the caller chose and no others.
+func (p StoreSearchParams) query(start int) (query string, variables map[string]any) {
+	variables = map[string]any{}
+	var decl, args []string
+	give := func(arg, variable, kind string, value any) {
+		decl = append(decl, "$"+variable+": "+kind)
+		args = append(args, arg+": $"+variable)
+		variables[variable] = value
+	}
+	if p.Country != "" {
+		// The variable is the one storePriceSelection uses.
+		give("country", "c", "String!", p.Country)
+	}
+	for _, a := range []struct{ name, value string }{
+		{"keywords", p.Keywords},
+		{"locale", p.Locale},
+		{"namespace", p.Namespace},
+		{"itemNs", p.ItemNamespace},
+		{"category", p.Category},
+		{"offerType", p.OfferType},
+		{"tag", p.Tag},
+		{"supportedPlatform", p.SupportedPlatform},
+		{"status", p.Status},
+		{"allowCountries", p.AllowCountries},
+		{"effectiveDate", p.EffectiveDate},
+		{"releaseDate", p.ReleaseDate},
+		{"priceRange", p.PriceRange},
+		{"sortBy", p.SortBy},
+		{"sortDir", p.SortDir},
+	} {
+		if a.value != "" {
+			give(a.name, a.name, "String", a.value)
+		}
+	}
+	for _, a := range []struct {
+		name  string
+		value *bool
+	}{{"onSale", p.OnSale}, {"freeGame", p.FreeGame}, {"comingSoon", p.ComingSoon}} {
+		if a.value != nil {
+			give(a.name, a.name, "Boolean", *a.value)
+		}
+	}
+	for _, a := range []struct {
+		name  string
+		value int
+	}{{"count", p.Count}, {"start", start}} {
+		if a.value != 0 {
+			give(a.name, a.name, "Int", a.value)
+		}
+	}
+
+	selection := "id namespace"
+	if p.Details {
+		selection = storeOfferSelection
+	}
+	if p.Country != "" {
+		selection += " " + storePriceSelection
+	}
+	declared, given := "", ""
+	if len(args) > 0 {
+		declared = "(" + strings.Join(decl, ", ") + ") "
+		given = "(" + strings.Join(args, ", ") + ")"
+	}
+	return "query " + declared + "{ Catalog { searchStore" + given + " { elements { " + selection +
+		" } paging { start count total } } } }", variables
+}
+
+// StoreSearchPage searches the store and reads one page of the offers found,
+// in Epic's order, beginning with offer number start, counted from 0. It
+// needs no sign-in. A search that finds nothing gives no offers and no error.
+//
+// Epic gives none but the first 10,000 offers found. Asked for a page past
+// them, it gives the last page there is, and the page's Start says so.
+//
+// When the store sends errors beside the offers, the page is returned with an
+// error that is [ErrPartial] and holds what Epic said about each failure.
+func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchParams, start int) (StoreSearchPage, error) {
+	query, variables := p.query(start)
+	var data struct {
+		Catalog struct {
+			SearchStore struct {
+				Elements []StoreOffer `json:"elements"`
+				Paging   struct {
+					Start int `json:"start"`
+					Count int `json:"count"`
+					Total int `json:"total"`
+				} `json:"paging"`
+			} `json:"searchStore"`
+		} `json:"Catalog"`
+	}
+	err := c.graphql(ctx, call{name: storeSearch, signIn: s, needs: needsNothing}, query, variables, &data)
+	found := data.Catalog.SearchStore
+	page := StoreSearchPage{
+		Offers: found.Elements,
+		Start:  found.Paging.Start,
+		Count:  found.Paging.Count,
+		Total:  found.Paging.Total,
+	}
+	if answer := beside(err); answer != nil {
+		return page, ranToEnd(storeSearch, answer.GraphQL, len(page.Offers) > 0)
+	}
+	if err != nil {
+		return StoreSearchPage{}, err
+	}
+	return page, nil
+}
+
+// StoreSearch searches the store and reads every offer found, page by page,
+// in Epic's order. It needs no sign-in. A search that finds nothing gives no
+// offers and no error. How many offers there are to read is in the Total of a
+// [Client.StoreSearchPage], and StoreSearchParams without Keywords or
+// anything else to narrow the search finds the whole store.
+//
+// Epic gives none but the first 10,000 offers found. When it found more,
+// those are returned with an error that is [ErrUnexpectedAnswer].
+//
+// The store can send a page with errors beside it. The reading goes on past
+// such a page, and the error is [ErrPartial] and holds what Epic said about
+// each failure. When a page fails whole, the offers of the pages before it
+// are returned with the error, which is not [ErrPartial].
+func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams) ([]StoreOffer, error) {
+	start := 0
+	return follow(ServiceStore, storeSearch, func(string) ([]StoreOffer, string, error) {
+		page, err := c.StoreSearchPage(ctx, s, p, start)
+		if err != nil && len(page.Offers) == 0 {
+			return nil, "", err
+		}
+		// Past the last page it gives, Epic gives that page again: what comes
+		// before the offer asked for has been read already.
+		read := max(0, start-page.Start)
+		if read > 0 && read >= len(page.Offers) {
+			return nil, "", unexpectedAnswer(ServiceStore, storeSearch,
+				fmt.Errorf("the answer gives none past the first %d of the %d offers found", start, page.Total))
+		}
+		start = page.Start + page.Count
+		next := ""
+		if start < page.Total {
+			next = strconv.Itoa(start)
+		}
+		return page.Offers[read:], next, err
+	})
+}
