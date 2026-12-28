@@ -1,7 +1,9 @@
 # AGENTS.md
 
-go-epicgames is a Go client for the Epic Games services that hold a player's library. It is
-unofficial, and the services are not a public API. What it should do first is in issue #1.
+go-epicgames is a Go library for reading a player's Epic Games account: what they own, their
+achievements, hours played and wishlist, and the store's catalog and prices. This file calls
+the library's code the client. It is unofficial, and Epic's services are not a public API. What
+it should do first is in issue #1.
 
 ## Order of work
 

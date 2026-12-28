@@ -1,7 +1,6 @@
-// Package epicgames is a client for the Epic Games services that hold a
-// player's library: signing in, listing what an account owns, and reading
-// catalog details, offers, prices, achievements, hours played and the
-// wishlist.
+// Package epicgames reads a player's Epic Games account: signing in, listing
+// what the account owns, and reading catalog details, offers, prices,
+// achievements, hours played and the wishlist.
 //
 // It is unofficial and the services are not a public API.
 // docs/epic-games-services.md describes how they behave, and the client is
