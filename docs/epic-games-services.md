@@ -880,8 +880,11 @@ wishlist gets an empty list. [validated 2026-12-27]
 
 An element is one offer the player has put on the wishlist. It has `id`, the element's own id;
 `offerId` and `namespace`, which name the offer; `created` and `updated`, times in UTC with
-milliseconds; `order` and `isFirstTime`, both null on the one element seen; and `offer`, the
-offer itself. [validated 2026-12-28]
+milliseconds; `order` and `isFirstTime`; and `offer`, the offer itself. [validated 2026-12-28]
+
+`order` and `isFirstTime` were null on every element seen, with one offer on the wishlist and
+with two: putting a second offer on the wishlist fills in neither. With two, the one put on
+last came first in `elements`. [validated 2026-12-28]
 
 `offer` is the store's own kind of offer, the same as
 [`Catalog.catalogOffer`](#prices-from-the-store) gives, so the fields listed there can be asked
@@ -1010,8 +1013,9 @@ What is still open, by what it would take to settle it.
   token looks the same as a revoked one needs a refresh token left for its 365 days.
 - **Getting an authorization code.** The address was used by hand, in a browser, and gave
   working codes; the prototype has not seen its answer, nor how long a code lasts.
-- **The wishlist.** What `order` and `isFirstTime` hold when they are not null: perhaps after
-  the player has put the wishlist in an order.
+- **The wishlist.** What `order` and `isFirstTime` hold when they are not null, and what makes
+  them so. The store's site was not seen to offer the player a way to put the wishlist in an
+  order, so nothing the player can do there is known to fill them in.
 - **A profile only its player may see.** What `accessLevel` holds for the level Only Me.
 
 **Another account.** These need an account, or things on one, that the prototype did not have:
