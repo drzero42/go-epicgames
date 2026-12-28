@@ -16,3 +16,6 @@
 .direnv/
 # Generated from devenv.nix git-hooks on shell entry; do not commit.
 .pre-commit-config.yaml
+
+# Git worktrees
+/.worktrees/
