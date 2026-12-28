@@ -111,9 +111,9 @@ const (
 // where Epic says it has no such offer. Some fifty offers go in a request.
 //
 // When Epic fails for some of the offers, those have no key, the rest are
-// returned, and the error holds what Epic said about each failure. When a
-// request fails whole, the offers of the requests before it are returned
-// with the error.
+// returned, and the error is [ErrPartial] and holds what Epic said about
+// each failure. When a request fails whole, the offers of the requests before
+// it are returned with the error, which is not [ErrPartial].
 func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
 	return c.storeOffers(ctx, s, "store prices", country, offers, "id namespace "+storePriceSelection)
 }
@@ -122,7 +122,7 @@ func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offe
 // has, and with the price in the country given, or without a price when
 // country is empty. It needs no sign-in.
 //
-// The answer is as [Client.StorePrices] gives it.
+// The answer is as [Client.StorePrices] gives it, [ErrPartial] included.
 func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
 	selection := storeOfferSelection
 	if country != "" {
@@ -363,8 +363,8 @@ const storeCatalogItemSelection = "id namespace title description longDescriptio
 // before leads to.
 //
 // The store can answer with a page and errors both, when it failed to get
-// some records' catalog items: the page is then returned with the error,
-// and those records have no CatalogItem.
+// some records' catalog items: the page is then returned with an error that
+// is [ErrPartial], and those records have no CatalogItem.
 func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, error) {
 	const name = "store library"
 	if err := signedIn(s, name); err != nil {
@@ -421,6 +421,9 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		page.Records[i] = rec.StoreLibraryRecord
 		page.Records[i].Achievements = rec.Achievements.game()
 	}
+	if partly := beside(err); partly != nil {
+		return page, storeFailures(name, partly.GraphQL, len(page.Records) > 0, nil)
+	}
 	return page, err
 }
 
@@ -432,9 +435,10 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 //
 // The store can send a page with errors beside it, when it failed to get
 // some records' catalog items. The reading goes on past such a page: every
-// record is returned, those ones without a CatalogItem, and the error holds
-// what Epic said about each failure. When a page fails whole, the records
-// of the pages before it are returned with the error.
+// record is returned, those ones without a CatalogItem, and the error is
+// [ErrPartial] and holds what Epic said about each failure. When a page fails
+// whole, the records of the pages before it are returned with the error,
+// which is not [ErrPartial].
 func (c *Client) StoreLibrary(ctx context.Context, s SignIn, p StoreLibraryParams) ([]StoreLibraryRecord, error) {
 	return follow(ServiceStore, "store library", func(cursor string) ([]StoreLibraryRecord, string, error) {
 		page, err := c.StoreLibraryPage(ctx, s, p, cursor)

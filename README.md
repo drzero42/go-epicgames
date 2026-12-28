@@ -47,9 +47,10 @@ What the client reads:
 The client paces its requests and waits out a rate limit, for as long as the `context` and
 `WithRateLimitPatience` allow. A call that makes several requests returns what it fetched
 together with the error when something fails, and where Epic failed for only some of what was
-asked, those are left out of the answer and the rest is returned. Failures can be told apart
-with `errors.Is`: `ErrSignInAgain`, `ErrCodeRefused`, `ErrCorrectiveAction`, `ErrUnauthorized`,
-`ErrRateLimited`, `ErrUnreachable`, `ErrUnexpectedAnswer` and more.
+asked, those are left out of the answer and the rest is returned with an error that is
+`ErrPartial`. Failures can be told apart with `errors.Is`: `ErrSignInAgain`, `ErrCodeRefused`,
+`ErrCorrectiveAction`, `ErrUnauthorized`, `ErrNotFound`, `ErrPartial`, `ErrRateLimited`,
+`ErrUnreachable`, `ErrUnexpectedAnswer` and more.
 
 A call never renews the sign-in on its own: call `Fresh` before a sync. A call that needs a
 sign-in and is given none fails without asking Epic.

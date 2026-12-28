@@ -55,15 +55,15 @@ func (c *Client) graphql(ctx context.Context, s SignIn, name, query string, vari
 		return &Error{Service: r.service, Call: r.name, Status: http.StatusOK, GraphQL: doc.Errors}
 	}
 	if !hasData {
-		return &Error{Service: r.service, Call: r.name, Status: http.StatusOK,
-			Err: errors.New("the answer has neither data nor errors")}
+		return unexpectedAnswer(r.service, r.name, errors.New("the answer has neither data nor errors"))
 	}
 	return nil
 }
 
 // beside returns err as the answer it is when the store sent errors in an
-// answer of status 200, which is how it answers when part of what was asked
-// for failed: the rest is in the data. It returns nil for any other error.
+// answer of status 200: whatever did not fail is in the data. Whether that
+// makes a partial answer is for the call to say, through storeFailures. It
+// returns nil for any other error.
 func beside(err error) *Error {
 	var e *Error
 	if errors.As(err, &e) && e.Status == http.StatusOK && len(e.GraphQL) > 0 {
@@ -75,16 +75,28 @@ func beside(err error) *Error {
 // storeFailures is the error of a call to the store that went on past
 // failures: the entries Epic sent for the parts that failed, in one
 // [*Error], together with last, the error that ended the call, if one did.
-// It is nil when there is neither.
-func storeFailures(name string, failed []GraphQLError, last error) error {
+// The kind is then last's, and [errors.As] finds the entries first.
+// It is nil when there is neither. kept says whether the call kept anything
+// Epic gave: a call that did and ran to its end returned a partial answer.
+func storeFailures(name string, failed []GraphQLError, kept bool, last error) error {
 	if len(failed) == 0 {
 		return last
 	}
 	e := &Error{Service: ServiceStore, Call: name, Status: http.StatusOK, GraphQL: failed}
 	if last == nil {
+		if kept {
+			e.reach = reachPart
+		}
 		return e
 	}
+	e.reach = reachEarlier
 	return errors.Join(e, last)
+}
+
+// unexpectedAnswer is the error for an answer of a shape the client does not
+// understand. reason says what is wrong with it.
+func unexpectedAnswer(service Service, name string, reason error) *Error {
+	return &Error{Service: service, Call: name, Status: http.StatusOK, Err: reason}
 }
 
 // What the store accepts in one request. A field may be asked for at most
@@ -199,6 +211,7 @@ func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q ali
 ) error {
 	perRequest := q.fit()
 	var failed []GraphQLError
+	kept := false
 	for start := 0; start < n; start += perRequest {
 		size := min(n-start, perRequest)
 		variables := maps.Clone(shared)
@@ -213,7 +226,7 @@ func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q ali
 		answers := data[q.top]
 		partly := beside(err)
 		if err != nil && (partly == nil || answers == nil) {
-			return storeFailures(name, failed, err)
+			return storeFailures(name, failed, kept, err)
 		}
 
 		bad := map[string]bool{}
@@ -236,16 +249,17 @@ func askEach[T any](ctx context.Context, c *Client, s SignIn, name string, q ali
 			case bad[alias(a)]:
 			case ok:
 				keep(start+a, answer)
+				kept = true
 			default:
 				lost++
 			}
 		}
 		if lost > 0 {
-			return storeFailures(name, failed, &Error{Service: ServiceStore, Call: name, Status: http.StatusOK,
-				Err: fmt.Errorf("the answer leaves out %d of the %d things asked for, without an error for them", lost, size)})
+			return storeFailures(name, failed, kept, unexpectedAnswer(ServiceStore, name,
+				fmt.Errorf("the answer leaves out %d of the %d things asked for, without an error for them", lost, size)))
 		}
 	}
-	return storeFailures(name, failed, nil)
+	return storeFailures(name, failed, kept, nil)
 }
 
 // follow reads a list page by page. page reads the page a cursor leads to,
@@ -267,16 +281,16 @@ func follow[T any](service Service, name string, page func(cursor string) ([]T, 
 		if err != nil {
 			partly := beside(err)
 			if partly == nil || len(records) == 0 {
-				return all, storeFailures(name, failed, err)
+				return all, storeFailures(name, failed, len(all) > 0, err)
 			}
 			failed = append(failed, partly.GraphQL...)
 		}
 		if next == "" {
-			return all, storeFailures(name, failed, nil)
+			return all, storeFailures(name, failed, len(all) > 0, nil)
 		}
 		if seen[next] {
-			return all, storeFailures(name, failed, &Error{Service: service, Call: name, Status: http.StatusOK,
-				Err: errors.New("the answer names a cursor Epic has given before")})
+			return all, storeFailures(name, failed, len(all) > 0, unexpectedAnswer(service, name,
+				errors.New("the answer names a cursor Epic has given before")))
 		}
 		seen[next] = true
 		cursor = next

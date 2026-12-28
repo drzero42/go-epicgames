@@ -3,6 +3,7 @@ package epicgames
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -173,6 +174,23 @@ func epicError(w http.ResponseWriter, status int, code string, numeric int, mess
 		"numericErrorCode": numeric,
 		"messageVars":      []string{},
 	})
+}
+
+// checkKind fails the test unless err is of the kind want and of no other.
+// An empty want is an error of no kind.
+func checkKind(t *testing.T, err error, want Sentinel) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("there is no error, want one of kind %q", want)
+	}
+	for _, kind := range []Sentinel{
+		ErrCodeRefused, ErrSignInAgain, ErrCorrectiveAction, ErrUnauthorized, ErrForbidden, ErrNotFound,
+		ErrPartial, ErrRateLimited, ErrUnreachable, ErrUnexpectedAnswer,
+	} {
+		if got := errors.Is(err, kind); got != (kind == want) {
+			t.Errorf("errors.Is(err, %q) = %v, want the kind to be %q; err = %v", kind, got, want, err)
+		}
+	}
 }
 
 var aliasPattern = regexp.MustCompile(`\bn(\d+): `)

@@ -42,5 +42,14 @@
 // A failure Epic answered with is an [*Error]; a request that never got an
 // answer is an [*UnreachableError]; a rate limit the client could not wait
 // out is a [*RateLimitError]. All can be tested with [errors.Is] against the
-// Err constants of this package.
+// Err constants of this package: [ErrSignInAgain], [ErrCodeRefused],
+// [ErrCorrectiveAction], [ErrUnauthorized], [ErrForbidden], [ErrNotFound],
+// [ErrPartial], [ErrRateLimited], [ErrUnreachable] and
+// [ErrUnexpectedAnswer].
+//
+// [ErrPartial] says that the call ran to its end and returned everything Epic
+// would give, but that Epic failed for the rest. The GraphQL field of the
+// [*Error] holds what Epic said about each failure. When something else ended
+// the call after such failures, the error is of that kind instead, and
+// [errors.As] with an [*Error] still finds the earlier entries.
 package epicgames

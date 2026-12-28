@@ -3,6 +3,7 @@ package epicgames
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,8 +36,15 @@ const (
 	// ErrForbidden: the sign-in is good but may not read what was asked for,
 	// such as another account's entitlements.
 	ErrForbidden Sentinel = "epicgames: the sign-in may not read this"
-	// ErrNotFound: Epic says what was asked for does not exist.
+	// ErrNotFound: Epic says what was asked for does not exist, all of it. A
+	// partial answer is [ErrPartial] instead, whatever is missing from it.
 	ErrNotFound Sentinel = "epicgames: Epic has no such thing"
+	// ErrPartial: the call ran to its end and Epic gave some of what was
+	// asked for, but failed for the rest. The result returned with the error
+	// is everything Epic would give. What Epic said about each failure is in
+	// the GraphQL field of the [*Error], which [errors.As] finds. A call that
+	// a failure cut short, or that Epic gave nothing, is not of this kind.
+	ErrPartial Sentinel = "epicgames: Epic failed for part of what was asked for"
 	// ErrRateLimited: Epic answered 429, and waiting as long as the client
 	// was allowed to did not help.
 	ErrRateLimited Sentinel = "epicgames: rate limited by Epic"
@@ -85,7 +93,25 @@ type Error struct {
 
 	// Err is why the answer could not be read, when that is what failed.
 	Err error
+
+	// reach is how much of the call the entries in GraphQL speak for.
+	reach reach
 }
+
+// reach is how much of what a call was asked for the entries in an [Error]
+// speak for. Only the call can tell: it knows what it was asked for and what
+// it kept.
+type reach int
+
+const (
+	// reachAll: Epic gave nothing of what was asked for.
+	reachAll reach = iota
+	// reachPart: the call returned a partial answer.
+	reachPart
+	// reachEarlier: a failure of another kind ended the call after these.
+	// The kind of the whole is that failure's, so these have none.
+	reachEarlier
+)
 
 // GraphQLError is one entry of the errors list in an answer from the store's
 // GraphQL service.
@@ -166,12 +192,10 @@ func (e *Error) Is(target error) bool {
 		if e.Status == http.StatusNotFound {
 			return true
 		}
-		for _, g := range e.GraphQL {
-			if g.Status == http.StatusNotFound {
-				return true
-			}
-		}
-		return false
+		return e.reach == reachAll && len(e.GraphQL) > 0 &&
+			!slices.ContainsFunc(e.GraphQL, func(g GraphQLError) bool { return g.Status != http.StatusNotFound })
+	case ErrPartial:
+		return e.reach == reachPart
 	case ErrUnexpectedAnswer:
 		// A bare 429 is a rate limit, which is nothing unexpected.
 		return e.Code == "" && len(e.GraphQL) == 0 && e.Status != http.StatusTooManyRequests

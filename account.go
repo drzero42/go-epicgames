@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 )
 
@@ -89,8 +88,7 @@ func (c *Client) MyAccount(ctx context.Context, s SignIn) (StoreAccount, error) 
 		return StoreAccount{}, err
 	}
 	if data.Account.MyAccount == nil {
-		return StoreAccount{}, &Error{Service: ServiceStore, Call: name, Status: http.StatusOK,
-			Err: errors.New("the answer has no account and no error")}
+		return StoreAccount{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no account and no error"))
 	}
 	return *data.Account.MyAccount, nil
 }
