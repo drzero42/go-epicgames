@@ -46,7 +46,7 @@ func offerIDs(offers []StoreOffer) []string {
 
 func TestStoreSearchPageGivesWhatEpicFoundInItsOrder(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["keywords"] != "hades" || v["c"] != "DK" || v["count"] != 3.0 || v["start"] != 3.0 {
+		if v["keywords"] != "hades" || v["country"] != "DK" || v["count"] != 3.0 || v["start"] != 3.0 {
 			t.Errorf("the search was asked with %v", v)
 		}
 		return http.StatusOK, searchAnswer(3, 3, 8,
@@ -92,8 +92,8 @@ func TestStoreSearchAsksForOnlyWhatTheCallerChose(t *testing.T) {
 		},
 		"ids and prices": {
 			params:    StoreSearchParams{Keywords: "hades", Country: "DK"},
-			variables: map[string]any{"keywords": "hades", "c": "DK"},
-			asks:      []string{"keywords: $keywords", "country: $c", "id namespace", "totalPrice"},
+			variables: map[string]any{"keywords": "hades", "country": "DK"},
+			asks:      []string{"keywords: $keywords", "country: $country", "id namespace", "totalPrice"},
 			without:   []string{"title", "description", "keyImages"},
 		},
 		"details without a price": {
@@ -112,14 +112,14 @@ func TestStoreSearchAsksForOnlyWhatTheCallerChose(t *testing.T) {
 				SortBy: "title", SortDir: "ASC",
 			},
 			variables: map[string]any{
-				"keywords": "k", "c": "DK", "locale": "de", "count": 7.0,
+				"keywords": "k", "country": "DK", "locale": "de", "count": 7.0,
 				"namespace": "ns", "itemNs": "ins", "category": "games", "offerType": "DLC", "tag": "1216",
 				"supportedPlatform": "Windows", "status": "SUNSET", "allowCountries": "DK,US",
 				"onSale": false, "freeGame": true, "comingSoon": false,
 				"effectiveDate": "[2026-01-01,]", "releaseDate": "[,2026-02-01]", "priceRange": "[0,1000]",
 				"sortBy": "title", "sortDir": "ASC",
 			},
-			asks: []string{"$count: Int", "$onSale: Boolean", "$c: String!", "itemNs: $itemNs"},
+			asks: []string{"$count: Int", "$onSale: Boolean", "$country: String!", "itemNs: $itemNs"},
 		},
 	}
 	for name, tt := range tests {

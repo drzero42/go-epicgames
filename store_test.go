@@ -52,7 +52,7 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 			t.Errorf("the totals were asked for with every achievement: %s", query[:200])
 		}
 		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
-			ns := v[fmt.Sprintf("s%d", i)].(string)
+			ns := v[fmt.Sprintf("sandboxId%d", i)].(string)
 			if strings.HasSuffix(ns, "7") {
 				return noAchievements
 			}
@@ -70,6 +70,9 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 	seen := f.seen()
 	if len(seen) != 3 {
 		t.Errorf("%d requests were made for 130 games, want 3 of at most 60", len(seen))
+	}
+	if query, _ := seen[0].graphql(t); aliases(query) != 60 {
+		t.Errorf("the first request asks for %d games, want the store's most: 60", aliases(query))
 	}
 	for _, r := range seen {
 		if r.Header.Get("Authorization") != "" {
@@ -96,8 +99,8 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 
 func TestAchievementsGivesEveryAchievementInTheLocaleAskedFor(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["l"] != "de" {
-			t.Errorf("locale sent: %v", v["l"])
+		if v["locale"] != "de" {
+			t.Errorf("locale sent: %v", v["locale"])
 		}
 		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
 			return `{"productId":"p","sandboxId":"s","totalAchievements":2,"totalProductXP":150,"platinumRarity":{"percent":0.5},
@@ -122,6 +125,10 @@ func TestAchievementsGivesEveryAchievementInTheLocaleAskedFor(t *testing.T) {
 	}
 	if n := len(f.seen()); n != 3 {
 		t.Errorf("%d requests were made for 100 games, want 3 of at most 35", n)
+	}
+	// Epic answered 35 games with every achievement and refused 37.
+	if query, _ := f.seen()[0].graphql(t); aliases(query) != 35 {
+		t.Errorf("the first request asks for %d games, want 35", aliases(query))
 	}
 	g := games["ns-99"]
 	if g == nil || len(g.Achievements) != 2 {
@@ -161,12 +168,12 @@ func TestAchievementsKeepsWhatItFetchedWhenARequestFails(t *testing.T) {
 func TestAchievementTotalsLeavesOutTheGamesEpicFailedFor(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
 		data := perAlias("Achievement", query, func(i int) string {
-			if v["s0"] == "ns-0" && (i == 4 || i == 9) {
+			if v["sandboxId0"] == "ns-0" && (i == 4 || i == 9) {
 				return "null"
 			}
 			return noAchievements
 		})
-		if v["s0"] == "ns-0" {
+		if v["sandboxId0"] == "ns-0" {
 			data = strings.TrimSuffix(data, "}") + `,"errors":[
 				{"message":"socket hang up","path":["Achievement","n4"],"status":500},
 				{"message":"socket hang up","path":["Achievement","n9","achievementSets"],"status":500}]}`
@@ -202,7 +209,7 @@ func failingGames(t *testing.T, failing map[string]int) *Client {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
 		var entries []string
 		data := perAlias("Achievement", query, func(i int) string {
-			status, fails := failing[v[fmt.Sprintf("s%d", i)].(string)]
+			status, fails := failing[v[fmt.Sprintf("sandboxId%d", i)].(string)]
 			if !fails {
 				return noAchievements
 			}
@@ -278,11 +285,11 @@ func TestAGameMissingFromTheAnswerIsUnexpected(t *testing.T) {
 
 func TestPlayerAchievements(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["a"] != "account-1" {
-			t.Errorf("account id sent: %v", v["a"])
+		if v["epicAccountId"] != "account-1" {
+			t.Errorf("account id sent: %v", v["epicAccountId"])
 		}
 		return http.StatusOK, perAlias("PlayerAchievement", query, func(i int) string {
-			switch v[fmt.Sprintf("s%d", i)] {
+			switch v[fmt.Sprintf("sandboxId%d", i)] {
 			case "played":
 				return `{"records":[{"epicAccountId":"account-1","sandboxId":"played","totalUnlocked":1,"totalXP":10,
 					"achievementSets":[{"achievementSetId":"base","isBase":true,"totalUnlocked":1,"totalXP":10},
@@ -437,8 +444,8 @@ func TestStorePricesAllowsAMissingOffer(t *testing.T) {
 	}
 	refs[3].ID = "gone"
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["c"] != "DK" {
-			t.Errorf("country sent: %v", v["c"])
+		if v["country"] != "DK" {
+			t.Errorf("country sent: %v", v["country"])
 		}
 		data := perAlias("Catalog", query, func(i int) string {
 			id := v[fmt.Sprintf("id%d", i)].(string)
@@ -497,7 +504,7 @@ func TestStorePricesWithAnEmptyCountryLeavesTheAnswerToEpic(t *testing.T) {
 		t.Fatalf("%d requests were made, want 1", n)
 	}
 	query, variables := f.seen()[0].graphql(t)
-	if !strings.Contains(query, "price(country: $c)") {
+	if !strings.Contains(query, "price(country: $country)") {
 		t.Errorf("the query does not ask for the price in the country given: %s", query)
 	}
 	declared, body, _ := strings.Cut(query, "{")
@@ -506,7 +513,7 @@ func TestStorePricesWithAnEmptyCountryLeavesTheAnswerToEpic(t *testing.T) {
 			t.Errorf("the query uses %s without declaring it: %s", used, query)
 		}
 	}
-	if country, sent := variables["c"]; !sent || country != "" {
+	if country, sent := variables["country"]; !sent || country != "" {
 		t.Errorf("country sent: %v (sent: %t), want an empty string", country, sent)
 	}
 }
@@ -574,7 +581,7 @@ func TestStoreOffersAsksForAPriceOnlyWithACountry(t *testing.T) {
 
 func TestWishlist(t *testing.T) {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
-		if !strings.Contains(query, "wishlistItems") || v["c"] != "DK" {
+		if !strings.Contains(query, "wishlistItems") || v["country"] != "DK" {
 			t.Errorf("asked with %v: %s", v, query)
 		}
 		offer := fmt.Sprintf(storeOfferJSON, `,"price":{"totalPrice":{"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}`)
@@ -617,7 +624,7 @@ func TestWishlistAsksForOnlyWhatTheCallerChose(t *testing.T) {
 		t.Errorf("the bare entries were asked for with their offers: %s", bare)
 	}
 	priced, v := f.seen()[1].graphql(t)
-	if !strings.Contains(priced, "offer { id namespace price(country: $c)") || strings.Contains(priced, "title") || v["c"] != "DK" {
+	if !strings.Contains(priced, "offer { id namespace price(country: $country)") || strings.Contains(priced, "title") || v["country"] != "DK" {
 		t.Errorf("the prices were not asked for alone: %s", priced)
 	}
 	whole, v := f.seen()[2].graphql(t)
@@ -1030,25 +1037,5 @@ func TestCountTokens(t *testing.T) {
 		if got := countTokens(tt.query); got != tt.want {
 			t.Errorf("countTokens(%q) = %d, want %d", tt.query, got, tt.want)
 		}
-	}
-}
-
-func TestHowManyGamesFitInARequest(t *testing.T) {
-	q := aliased{
-		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
-		decl: func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args: func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
-	}
-	q.selection = gameTotalsSelection
-	if got := q.fit(); got != 60 {
-		t.Errorf("%d games' totals fit in a request, want the store's most: 60", got)
-	}
-	// Epic answered 35 games with every achievement and refused 37.
-	q.selection = gameListSelection
-	if got := q.fit(); got != 35 {
-		t.Errorf("%d games' achievements fit in a request, want 35", got)
-	}
-	if n := countTokens(q.query(q.fit())); n > 2500 {
-		t.Errorf("the fullest query has %d tokens", n)
 	}
 }

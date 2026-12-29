@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -100,20 +101,78 @@ const (
 	tokenBudget = 2400
 )
 
+// argument is an argument of a field: its name and its GraphQL type, such as
+// sandboxId and String!. The variable that gives its value is named after it,
+// with a suffix where one query gives the argument several times.
+type argument struct {
+	name, kind string
+}
+
+// variable is the name of the argument's variable, without the $.
+func (a argument) variable(suffix string) string { return a.name + suffix }
+
+// declare declares the argument's variable.
+func (a argument) declare(suffix string) string {
+	return "$" + a.variable(suffix) + ": " + a.kind
+}
+
+// pass gives the argument its variable.
+func (a argument) pass(suffix string) string {
+	return a.name + ": $" + a.variable(suffix)
+}
+
+// given is an argument with its value, for one a query gives a single value.
+type given struct {
+	argument
+	value any
+}
+
+// declarations declares the variables of args, in parentheses and with a
+// space after them, or is empty when there are none.
+func declarations(args []given) string {
+	if len(args) == 0 {
+		return ""
+	}
+	decl := make([]string, len(args))
+	for i, a := range args {
+		decl[i] = a.declare("")
+	}
+	return "(" + strings.Join(decl, ", ") + ") "
+}
+
+// variablesOf holds the value of each of args under its variable's name.
+func variablesOf(args []given) map[string]any {
+	variables := make(map[string]any, len(args))
+	for _, a := range args {
+		variables[a.variable("")] = a.value
+	}
+	return variables
+}
+
+// selectionSet is what a query asks for of a thing: the fields, written out,
+// and the variables they use, which the query is to declare.
+type selectionSet struct {
+	text string
+	uses []given
+}
+
+// with is the selection with the fields of other after its own.
+func (s selectionSet) with(other selectionSet) selectionSet {
+	return selectionSet{text: s.text + " " + other.text, uses: slices.Concat(s.uses, other.uses)}
+}
+
 // aliased describes a query that asks for one field several times under one
 // top-level field, each time under an alias: n0, n1 and so on. The store
 // allows five top-level fields a request, but many fields below one.
 type aliased struct {
 	// top is the top-level field and field the field asked for under it.
 	top, field string
-	// shared declares the variables every alias uses, such as
-	// "$l: String!". It may be empty.
-	shared string
-	// decl declares the variables alias i uses and args is the field's
-	// arguments for alias i.
-	decl, args func(i int) string
+	// each are the field's arguments that differ from thing to thing.
+	each []argument
+	// shared are the field's arguments that are the same for every thing.
+	shared []given
 	// selection is what is asked for of each.
-	selection string
+	selection selectionSet
 	// missing says that the store answers null for a thing it does not
 	// have, with an error of status 404 beside it. That is an answer, not a
 	// failure.
@@ -121,29 +180,43 @@ type aliased struct {
 }
 
 // query writes the query for n aliases.
-func (a aliased) query(n int) string {
-	var b strings.Builder
-	b.WriteString("query (")
-	b.WriteString(a.shared)
+func (q aliased) query(n int) string {
+	var decl, fields []string
+	for _, a := range slices.Concat(q.shared, q.selection.uses) {
+		decl = append(decl, a.declare(""))
+	}
 	for i := range n {
-		if i > 0 || a.shared != "" {
-			b.WriteString(", ")
+		var args []string
+		for _, a := range q.each {
+			decl = append(decl, a.declare(strconv.Itoa(i)))
+			args = append(args, a.pass(strconv.Itoa(i)))
 		}
-		b.WriteString(a.decl(i))
+		for _, a := range q.shared {
+			args = append(args, a.pass(""))
+		}
+		fields = append(fields, fmt.Sprintf("%s: %s(%s) { %s }", alias(i), q.field, strings.Join(args, ", "), q.selection.text))
 	}
-	fmt.Fprintf(&b, ") { %s {", a.top)
+	return fmt.Sprintf("query (%s) { %s { %s } }", strings.Join(decl, ", "), q.top, strings.Join(fields, " "))
+}
+
+// variables holds the variables of the query for n aliases. values gives the
+// values of the arguments in each for one alias, in their order.
+func (q aliased) variables(n int, values func(alias int) []any) map[string]any {
+	variables := variablesOf(slices.Concat(q.shared, q.selection.uses))
 	for i := range n {
-		fmt.Fprintf(&b, " %s: %s(%s) { %s }", alias(i), a.field, a.args(i), a.selection)
+		of := values(i)
+		for j, a := range q.each {
+			variables[a.variable(strconv.Itoa(i))] = of[j]
+		}
 	}
-	b.WriteString(" } }")
-	return b.String()
+	return variables
 }
 
 // fit is how many aliases one request holds: as many as the store allows,
 // or fewer when the selection is long.
-func (a aliased) fit() int {
-	fixed := countTokens(a.query(0))
-	each := countTokens(a.query(1)) - fixed
+func (q aliased) fit() int {
+	fixed := countTokens(q.query(0))
+	each := countTokens(q.query(1)) - fixed
 	return max(1, min(maxAliases, (tokenBudget-fixed)/each))
 }
 
@@ -190,28 +263,22 @@ func aliasOf(g GraphQLError, top string) (string, bool) {
 
 // askEach asks q of n things, as many a request as fit, and hands each
 // answer to keep: nil where Epic answered null. r is what every request is
-// made from, as graphql takes it. set puts the variables of one thing, asked
-// under one alias, into a request's variables, which start as shared.
+// made from, as graphql takes it. values gives the values of q's arguments
+// in each for one thing, in their order.
 //
 // When the store answers a request with data and errors both, the things
 // the errors are about are not kept, the rest are, and the asking goes on.
 // The error returned at the end holds those errors. A request that fails
 // whole, or that Epic gives nothing but errors for, ends the asking.
 func askEach[T any](ctx context.Context, c *Client, r call, q aliased, n int,
-	shared map[string]any, set func(variables map[string]any, alias, thing int), keep func(thing int, answer *T),
+	values func(thing int) []any, keep func(thing int, answer *T),
 ) error {
 	perRequest := q.fit()
 	var failed []GraphQLError
 	kept := false
 	for start := 0; start < n; start += perRequest {
 		size := min(n-start, perRequest)
-		variables := maps.Clone(shared)
-		if variables == nil {
-			variables = map[string]any{}
-		}
-		for a := range size {
-			set(variables, a, start+a)
-		}
+		variables := q.variables(size, func(alias int) []any { return values(start + alias) })
 		var data map[string]map[string]*T
 		entries, err := c.graphql(ctx, r, q.query(size), variables, &data)
 		answers := data[q.top]

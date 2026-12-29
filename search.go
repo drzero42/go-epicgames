@@ -107,16 +107,19 @@ const storeSearch = "store search"
 // query writes the search for the page that begins at start, with the
 // arguments the caller chose and no others.
 func (p StoreSearchParams) query(start int) (query string, variables map[string]any) {
-	variables = map[string]any{}
-	var decl, args []string
-	give := func(arg, variable, kind string, value any) {
-		decl = append(decl, "$"+variable+": "+kind)
-		args = append(args, arg+": $"+variable)
-		variables[variable] = value
+	selection := selectionSet{text: "id namespace"}
+	if p.Details {
+		selection.text = storeOfferSelection
+	}
+	var args []given
+	give := func(name, kind string, value any) {
+		args = append(args, given{argument{name, kind}, value})
 	}
 	if p.Country != "" {
-		// The variable is the one storePriceSelection uses.
-		give("country", "c", "String!", p.Country)
+		price := priceIn(p.Country)
+		selection = selection.with(price)
+		// The search takes the country too, from the variable the price uses.
+		args = append(args, price.uses...)
 	}
 	for _, a := range []struct{ name, value string }{
 		{"keywords", p.Keywords},
@@ -136,7 +139,7 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 		{"sortDir", p.SortDir},
 	} {
 		if a.value != "" {
-			give(a.name, a.name, "String", a.value)
+			give(a.name, "String", a.value)
 		}
 	}
 	for _, a := range []struct {
@@ -144,7 +147,7 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 		value *bool
 	}{{"onSale", p.OnSale}, {"freeGame", p.FreeGame}, {"comingSoon", p.ComingSoon}} {
 		if a.value != nil {
-			give(a.name, a.name, "Boolean", *a.value)
+			give(a.name, "Boolean", *a.value)
 		}
 	}
 	for _, a := range []struct {
@@ -152,24 +155,20 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 		value int
 	}{{"count", p.Count}, {"start", start}} {
 		if a.value != 0 {
-			give(a.name, a.name, "Int", a.value)
+			give(a.name, "Int", a.value)
 		}
 	}
 
-	selection := "id namespace"
-	if p.Details {
-		selection = storeOfferSelection
-	}
-	if p.Country != "" {
-		selection += " " + storePriceSelection
-	}
-	declared, given := "", ""
+	passed := ""
 	if len(args) > 0 {
-		declared = "(" + strings.Join(decl, ", ") + ") "
-		given = "(" + strings.Join(args, ", ") + ")"
+		pass := make([]string, len(args))
+		for i, a := range args {
+			pass[i] = a.pass("")
+		}
+		passed = "(" + strings.Join(pass, ", ") + ")"
 	}
-	return "query " + declared + "{ Catalog { searchStore" + given + " { elements { " + selection +
-		" } paging { start count total } } } }", variables
+	return "query " + declarations(args) + "{ Catalog { searchStore" + passed + " { elements { " + selection.text +
+		" } paging { start count total } } } }", variablesOf(args)
 }
 
 // StoreSearchPage searches the store and reads one page of the offers found,

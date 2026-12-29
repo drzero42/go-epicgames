@@ -96,14 +96,20 @@ type OfferRef struct {
 	ID        string
 }
 
-const (
-	storePriceSelection = "price(country: $c) { totalPrice { originalPrice discountPrice discount currencyCode } }"
-	storeOfferSelection = "id namespace title description longDescription offerType status " +
-		"productSlug urlSlug url developer seller { id name } " +
-		"effectiveDate expiryDate releaseDate isCodeRedemptionOnly " +
-		"keyImages { type url } items { id namespace } categories { path } tags { id name } " +
-		"customAttributes { key value }"
-)
+const storeOfferSelection = "id namespace title description longDescription offerType status " +
+	"productSlug urlSlug url developer seller { id name } " +
+	"effectiveDate expiryDate releaseDate isCodeRedemptionOnly " +
+	"keyImages { type url } items { id namespace } categories { path } tags { id name } " +
+	"customAttributes { key value }"
+
+// priceIn selects what an offer costs in country, whatever country holds.
+func priceIn(country string) selectionSet {
+	c := given{argument{"country", "String!"}, country}
+	return selectionSet{
+		text: "price(" + c.pass("") + ") { totalPrice { originalPrice discountPrice discount currencyCode } }",
+		uses: []given{c},
+	}
+}
 
 // StorePrices reads what offers cost now in one country, such as "DK" or
 // "US": this is where a sale shows. Each offer comes with its ID, its
@@ -120,7 +126,7 @@ const (
 // each failure. When a request fails whole, the offers of the requests before
 // it are returned with the error, which is not [ErrPartial].
 func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
-	return c.storeOffers(ctx, s, "store prices", offers, "id namespace", true, country)
+	return c.storeOffers(ctx, s, "store prices", offers, selectionSet{text: "id namespace"}.with(priceIn(country)))
 }
 
 // StoreOffers reads offers from the store with the fields a [StoreOffer]
@@ -129,31 +135,24 @@ func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offe
 //
 // The answer is as [Client.StorePrices] gives it, [ErrPartial] included.
 func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
-	return c.storeOffers(ctx, s, "store offers", offers, storeOfferSelection, country != "", country)
+	selection := selectionSet{text: storeOfferSelection}
+	if country != "" {
+		selection = selection.with(priceIn(country))
+	}
+	return c.storeOffers(ctx, s, "store offers", offers, selection)
 }
 
-// storeOffers asks for offers with the fields in selection and, when priced,
-// with the price in country, whatever country holds.
-func (c *Client) storeOffers(ctx context.Context, s SignIn, name string, refs []OfferRef, selection string, priced bool, country string) (map[OfferRef]*StoreOffer, error) {
+// storeOffers asks for offers with the fields in selection.
+func (c *Client) storeOffers(ctx context.Context, s SignIn, name string, refs []OfferRef, selection selectionSet) (map[OfferRef]*StoreOffer, error) {
 	q := aliased{
 		top: "Catalog", field: "catalogOffer",
-		decl:      func(i int) string { return fmt.Sprintf("$ns%d: String!, $id%d: String!", i, i) },
-		args:      func(i int) string { return fmt.Sprintf("namespace: $ns%d, id: $id%d", i, i) },
+		each:      []argument{{"namespace", "String!"}, {"id", "String!"}},
 		selection: selection,
 		missing:   true,
 	}
-	shared := map[string]any{}
-	if priced {
-		q.selection += " " + storePriceSelection
-		q.shared = "$c: String!"
-		shared["c"] = country
-	}
 	offers := make(map[OfferRef]*StoreOffer, len(refs))
-	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(refs), shared,
-		func(variables map[string]any, alias, thing int) {
-			variables[fmt.Sprintf("ns%d", alias)] = refs[thing].Namespace
-			variables[fmt.Sprintf("id%d", alias)] = refs[thing].ID
-		},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(refs),
+		func(thing int) []any { return []any{refs[thing].Namespace, refs[thing].ID} },
 		func(thing int, offer *StoreOffer) { offers[refs[thing]] = offer })
 	return offers, err
 }
@@ -199,23 +198,20 @@ type WishlistParams struct {
 // no longer has is not known.
 func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
 	const name = "wishlist"
-	decl, offer := "", ""
-	variables := map[string]any{}
+	var offer selectionSet
 	if p.Offers {
-		offer = storeOfferSelection
+		offer.text = storeOfferSelection
 	} else if p.Country != "" {
-		offer = "id namespace"
+		offer.text = "id namespace"
 	}
 	if p.Country != "" {
-		decl = "($c: String!) "
-		offer += " " + storePriceSelection
-		variables["c"] = p.Country
+		offer = offer.with(priceIn(p.Country))
 	}
-	if offer != "" {
-		offer = " offer { " + offer + " }"
+	if offer.text != "" {
+		offer.text = " offer { " + offer.text + " }"
 	}
-	query := "query " + decl + "{ Wishlist { wishlistItems { elements { " +
-		"id offerId namespace created updated order isFirstTime" + offer + " } } } }"
+	query := "query " + declarations(offer.uses) + "{ Wishlist { wishlistItems { elements { " +
+		"id offerId namespace created updated order isFirstTime" + offer.text + " } } } }"
 	var data struct {
 		Wishlist struct {
 			WishlistItems struct {
@@ -223,7 +219,7 @@ func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]Wi
 			} `json:"wishlistItems"`
 		} `json:"Wishlist"`
 	}
-	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, variables, &data)
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, variablesOf(offer.uses), &data)
 	if err != nil {
 		return nil, err
 	}

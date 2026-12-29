@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -145,16 +144,14 @@ func (c *Client) Achievements(ctx context.Context, s SignIn, locale string, name
 
 func (c *Client) gameAchievements(ctx context.Context, s SignIn, name, locale string, namespaces []string, selection string) (map[string]*GameAchievements, error) {
 	q := aliased{
-		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
-		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args:      func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
-		selection: selection,
+		top: "Achievement", field: "productAchievementsRecordBySandbox",
+		each:      []argument{{"sandboxId", "String!"}},
+		shared:    []given{{argument{"locale", "String!"}, locale}},
+		selection: selectionSet{text: selection},
 	}
 	games := make(map[string]*GameAchievements, len(namespaces))
-	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(namespaces), map[string]any{"l": locale},
-		func(variables map[string]any, alias, thing int) {
-			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
-		},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(namespaces),
+		func(thing int) []any { return []any{namespaces[thing]} },
 		func(thing int, w *wireGameAchievements) { games[namespaces[thing]] = w.game() })
 	return games, err
 }
@@ -276,16 +273,14 @@ type wirePlayerRecords struct {
 
 func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, namespaces []string, selection string) (map[string][]PlayerRecord, error) {
 	q := aliased{
-		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox", shared: "$a: String!",
-		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args:      func(i int) string { return fmt.Sprintf("epicAccountId: $a, sandboxId: $s%d", i) },
-		selection: "records { " + selection + " }",
+		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox",
+		each:      []argument{{"sandboxId", "String!"}},
+		shared:    []given{{argument{"epicAccountId", "String!"}, s.AccountID}},
+		selection: selectionSet{text: "records { " + selection + " }"},
 	}
 	records := make(map[string][]PlayerRecord, len(namespaces))
-	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsAccountID}, q, len(namespaces), map[string]any{"a": s.AccountID},
-		func(variables map[string]any, alias, thing int) {
-			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
-		},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsAccountID}, q, len(namespaces),
+		func(thing int) []any { return []any{namespaces[thing]} },
 		func(thing int, w *wirePlayerRecords) {
 			var recs []PlayerRecord
 			if w != nil && w.Records != nil {
