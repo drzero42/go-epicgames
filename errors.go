@@ -256,28 +256,37 @@ type RateLimitError struct {
 	// RetryAfter is how long Epic said to wait, when it said: zero
 	// otherwise.
 	RetryAfter time.Duration
-	// Answer is the answer that carried the limit.
+	// Answer is the answer that carried the limit. The client always sets it;
+	// it is nil only when a caller constructs a RateLimitError without one.
 	Answer *Error
 	// Cause is the context's error, when the context ended the waiting.
 	Cause error
 }
 
 func (e *RateLimitError) Error() string {
-	s := fmt.Sprintf("epicgames: %s: rate limited by the %s service (status %d), gave up after waiting %s",
-		e.Call, e.Service, e.Answer.Status, e.Waited.Round(time.Second))
+	s := fmt.Sprintf("epicgames: %s: rate limited by the %s service", e.Call, e.Service)
+	if e.Answer != nil {
+		s += fmt.Sprintf(" (status %d)", e.Answer.Status)
+	}
+	s += fmt.Sprintf(", gave up after waiting %s", e.Waited.Round(time.Second))
 	if e.RetryAfter > 0 {
 		s += fmt.Sprintf("; Epic said to wait %s", e.RetryAfter.Round(time.Second))
 	}
 	return s
 }
 
-// Unwrap returns the answer that carried the limit and, when the context
-// ended the waiting, the context's error.
+// Unwrap returns the answer that carried the limit, unless a caller
+// constructed the error without one, and the context's error when the
+// context ended the waiting.
 func (e *RateLimitError) Unwrap() []error {
-	if e.Cause != nil {
-		return []error{e.Answer, e.Cause}
+	var errs []error
+	if e.Answer != nil {
+		errs = append(errs, e.Answer)
 	}
-	return []error{e.Answer}
+	if e.Cause != nil {
+		errs = append(errs, e.Cause)
+	}
+	return errs
 }
 
 // Is reports whether target is [ErrRateLimited].
