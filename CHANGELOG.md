@@ -2,6 +2,23 @@
 
 ## 0.2.0 (2026-12-29)
 
+### Summary
+
+The first release could tell you about a game once you knew its ids, but it gave you no way to find one. Now you can search the store by title, without signing in, and get back offers with their ids and, if you name a country, their prices. That makes the library useful for games a player doesn't own yet, as well as for reading what is on their account.
+
+The rest of the release is about being able to trust an answer. Epic sometimes delivers part of what you asked for and errors for the rest, and it was hard to tell that from a call that had failed. The library now says which of the two happened and hands you what did arrive. Other failures that used to be misleading now say what actually went wrong.
+
+* **Store search:** `StoreSearch` collects offers up to a maximum you set, and `StoreSearchPage` reads one page. Both take filters and a sort order. Epic only gives the first 10,000 offers of a search; `ErrSearchLimit` tells you when you reach that.
+* **Partial answers:** `errors.Is(err, ErrPartial)` means that some of what you asked for came and was returned with the error. `Wishlist` and `Profile` now return what came, too.
+* **Redirects:** a redirected request is reported as `ErrUnexpectedAnswer`, with the host in `Error.RedirectedTo`. The store does this when it refuses a user-agent.
+* **Command line:** `epicgames search` searches the store from a terminal.
+* Smaller fixes, internal clean-up and a fuller description of Epic's services.
+
+### Upgrading
+
+* **`ErrNotFound` matches less than before.** If some of the results came, the error is `ErrPartial`, even when Epic answered 404 for the others. Read `Error.GraphQL` to see what failed.
+* **A sign-in without an account id is refused** with `ErrUnauthorized` by the calls that need the id: `Playtime`, `Entitlements`, `EntitlementsPage`, `PlayerAchievements` and `PlayerAchievementTotals`. Nothing is sent to Epic.
+
 ## What's Changed
 * docs: call it a library for reading a player's Epic Games account by @drzero42 in https://github.com/drzero42/go-epicgames/pull/9
 * docs: record the issue tracker, triage labels and domain docs for agent skills by @drzero42 in https://github.com/drzero42/go-epicgames/pull/13
