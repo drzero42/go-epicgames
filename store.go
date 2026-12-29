@@ -38,7 +38,7 @@ type StoreOffer struct {
 	CustomAttributes []StoreAttribute `json:"customAttributes"`
 
 	// Price is what the offer costs in the country asked for. It is nil
-	// when no country was given, and when Epic gives no price for it: a
+	// when no price was asked for, and when Epic gives no price for it: a
 	// country it does not know gets none, and no error, but a search with such
 	// a country fails.
 	Price *StorePrice `json:"price,omitempty"`
@@ -109,6 +109,9 @@ const (
 // "US": this is where a sale shows. Each offer comes with its ID, its
 // Namespace and its Price, and nothing else. It needs no sign-in.
 //
+// The country is sent as given, an empty one too. What Epic answers for an
+// empty country here has not been seen.
+//
 // The answer has a key for every offer Epic answered for. The value is nil
 // where Epic says it has no such offer. Some fifty offers go in a request.
 //
@@ -117,7 +120,7 @@ const (
 // each failure. When a request fails whole, the offers of the requests before
 // it are returned with the error, which is not [ErrPartial].
 func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
-	return c.storeOffers(ctx, s, "store prices", country, offers, "id namespace "+storePriceSelection)
+	return c.storeOffers(ctx, s, "store prices", offers, "id namespace", true, country)
 }
 
 // StoreOffers reads offers from the store with the fields a [StoreOffer]
@@ -126,14 +129,12 @@ func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offe
 //
 // The answer is as [Client.StorePrices] gives it, [ErrPartial] included.
 func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
-	selection := storeOfferSelection
-	if country != "" {
-		selection += " " + storePriceSelection
-	}
-	return c.storeOffers(ctx, s, "store offers", country, offers, selection)
+	return c.storeOffers(ctx, s, "store offers", offers, storeOfferSelection, country != "", country)
 }
 
-func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string, refs []OfferRef, selection string) (map[OfferRef]*StoreOffer, error) {
+// storeOffers asks for offers with the fields in selection and, when priced,
+// with the price in country, whatever country holds.
+func (c *Client) storeOffers(ctx context.Context, s SignIn, name string, refs []OfferRef, selection string, priced bool, country string) (map[OfferRef]*StoreOffer, error) {
 	q := aliased{
 		top: "Catalog", field: "catalogOffer",
 		decl:      func(i int) string { return fmt.Sprintf("$ns%d: String!, $id%d: String!", i, i) },
@@ -142,7 +143,8 @@ func (c *Client) storeOffers(ctx context.Context, s SignIn, name, country string
 		missing:   true,
 	}
 	shared := map[string]any{}
-	if country != "" {
+	if priced {
+		q.selection += " " + storePriceSelection
 		q.shared = "$c: String!"
 		shared["c"] = country
 	}

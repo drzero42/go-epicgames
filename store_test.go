@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -482,6 +483,31 @@ func TestStorePricesAllowsAMissingOffer(t *testing.T) {
 	}
 	if f.seen()[0].Header.Get("Authorization") != "" {
 		t.Errorf("an Authorization header was sent without a sign-in")
+	}
+}
+
+func TestStorePricesWithAnEmptyCountryLeavesTheAnswerToEpic(t *testing.T) {
+	c, f := store(t, func(query string, _ map[string]any) (int, string) {
+		return http.StatusOK, perAlias("Catalog", query, func(int) string { return `{"id":"offer-1","namespace":"ns","price":null}` })
+	})
+	if _, err := c.StorePrices(context.Background(), SignIn{}, "", []OfferRef{{Namespace: "ns", ID: "offer-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.seen()); n != 1 {
+		t.Fatalf("%d requests were made, want 1", n)
+	}
+	query, variables := f.seen()[0].graphql(t)
+	if !strings.Contains(query, "price(country: $c)") {
+		t.Errorf("the query does not ask for the price in the country given: %s", query)
+	}
+	declared, body, _ := strings.Cut(query, "{")
+	for _, used := range regexp.MustCompile(`\$\w+`).FindAllString(body, -1) {
+		if !strings.Contains(declared, used+": String!") {
+			t.Errorf("the query uses %s without declaring it: %s", used, query)
+		}
+	}
+	if country, sent := variables["c"]; !sent || country != "" {
+		t.Errorf("country sent: %v (sent: %t), want an empty string", country, sent)
 	}
 }
 

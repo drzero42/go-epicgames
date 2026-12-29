@@ -1168,6 +1168,9 @@ time until Epic limits the account, for a time nobody knows:
   `prePurchase`, a boolean, and with every value tried it found what it finds without them. It
   takes `storeId`, a string, too, and found nothing with every value tried. Other arguments may
   exist.
+- **An empty country for `Catalog.catalogOffer`.** What its `price` holds when `country` is an
+  empty string. On [the wishlist](#the-wishlist) an empty string gave an account the prices it
+  got for `DK`, but the wishlist needs a sign-in and `Catalog.catalogOffer` does not.
 - **Which user-agents the GraphQL service accepts.** Every one it answered with JSON had
   "epicgames" in it, but few were tried. Nor is it known whether a sign-in changes what a
   browser's user-agent gets.
