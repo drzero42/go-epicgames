@@ -142,14 +142,27 @@ So renewing twice from one stored sign-in is not refused, and leaves two sign-in
 caller should still store the renewed sign-in before doing anything else with it, so that the
 newest one is the one kept.
 
-Using a refresh token again seems to lengthen the life of the access token it came with. For a
+Using a refresh token again lengthens the life of the access token it came with. For a
 sign-in whose refresh token had been used again 9 hours 52 minutes after the sign-in was made,
 [the check](#checking-a-sign-in) gave the old access token an `expires_at` 9 hours 52 minutes
 later than the `expires_at` the sign-in itself holds. [validated 2026-12-28] Each use moves it
 again: checked just after the refresh token was used 23 hours 26 minutes after the sign-in was
-made, the old access token had a whole 36 hours left. [validated 2026-12-28] So the `expires_at`
-a caller has stored can be earlier than the one Epic goes by. Whether the token works that long
-is [not yet known](#not-yet-known).
+made, the old access token had a whole 36 hours left. [validated 2026-12-28]
+
+The later time is not that one token's alone. A sign-in and the sign-ins renewed from it share a
+`session_id`, which [the check](#checking-a-sign-in) gives, and the check gave the same later
+`expires_at` for three access tokens of one session: the first sign-in's, the one from the
+latest use of its refresh token, and one renewed twice over from the first. Two sign-ins made from other authorization codes for the same
+account each had a `session_id` of their own, and the check gave each the `expires_at` it came
+with. [validated 2026-12-29]
+
+The tokens work for the longer time. Five minutes after the `expires_at` its sign-in holds, the
+first sign-in's access token still passed the check, and so did the token renewed from it, half
+a minute after its own. The library service still answered a request for
+[hours played](#hours-played) made with the second of them. [validated 2026-12-29] So the
+`expires_at` a caller has stored can be earlier than the one Epic goes by. Whether a token ends
+at the later time, and what happens to one whose time was never moved, is [not yet
+known](#not-yet-known).
 
 ### Checking a sign-in
 
@@ -163,6 +176,17 @@ details are `token` (the access token itself), `session_id`, `account_id`, `disp
 `displayName`), `expires_at`, `expires_in`, `token_type`, `client_id`, `internal_client`,
 `client_service`, `scope`, `app`, `in_app_id`, `product_id`, `application_id`, `acr`,
 `auth_time` and `auth_method`. [validated 2026-12-27]
+
+The answer is not always about the token that was sent, nor always fresh. For an access token
+past the `expires_at` its sign-in holds, in a session whose time had been
+[moved later](#renewing), the check answered 200 with another token of the same session in
+`token`: the one from the latest use of the refresh token. Before that time the same token had
+got itself back. The answers were also the same in every byte as the one that newer token had
+been given 25 minutes before, `expires_in` included, though each came with a `Date` header of
+its own, and the newer token got that answer again too. Until then `expires_in` had counted
+down from one request to the next. [validated 2026-12-29] So `token` and `expires_in` in the
+check's answer cannot be relied on; why Epic repeats an answer is [not yet
+known](#not-yet-known).
 
 ### A refused sign-in
 
@@ -1146,9 +1170,16 @@ What is still open, by what it would take to settle it.
 
 **Time.** The prototype can settle these by waiting:
 
-- **How long an access token works.** Until the `expires_at` it came with, or the later one the
-  check gives after its refresh token was used again. The first can be asked 36 hours after a
-  sign-in was made.
+- **How long an access token works.** Whether one stops at the `expires_at` it came with when
+  no refresh token of its session has been used since, and whether one whose time was moved
+  stops at the later time. Two sign-ins whose time was never moved reach theirs 36 hours after
+  they were made; the session whose time was moved reaches its own 36 hours after its refresh
+  token was last used. Using any refresh token of a session before then moves its time again.
+- **What an access token past its time gets.** The status and error the check and the other
+  services answer with.
+- **When the check repeats an answer.** Whether it keeps one answer for each session or for
+  each token, for how long, and whether only a token past the `expires_at` it came with is
+  answered with another token.
 - **How long a refresh token that has been renewed from works.** Whether it ends at some point
   before its own expiry. It had not after 23 hours 25 minutes.
 
