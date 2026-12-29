@@ -152,17 +152,22 @@ made, the old access token had a whole 36 hours left. [validated 2026-12-28]
 The later time is not that one token's alone. A sign-in and the sign-ins renewed from it share a
 `session_id`, which [the check](#checking-a-sign-in) gives, and the check gave the same later
 `expires_at` for three access tokens of one session: the first sign-in's, the one from the
-latest use of its refresh token, and one renewed twice over from the first. Two sign-ins made from other authorization codes for the same
-account each had a `session_id` of their own, and the check gave each the `expires_at` it came
-with. [validated 2026-12-29]
+latest use of its refresh token, and one renewed twice over from the first. Two sign-ins made
+from other authorization codes for the same account each had a `session_id` of their own, and
+the check gave each the `expires_at` it came with. [validated 2026-12-29]
 
 The tokens work for the longer time. Five minutes after the `expires_at` its sign-in holds, the
 first sign-in's access token still passed the check, and so did the token renewed from it, half
 a minute after its own. The library service still answered a request for
 [hours played](#hours-played) made with the second of them. [validated 2026-12-29] So the
-`expires_at` a caller has stored can be earlier than the one Epic goes by. Whether a token ends
-at the later time, and what happens to one whose time was never moved, is [not yet
-known](#not-yet-known).
+`expires_at` a caller has stored can be earlier than the one Epic goes by.
+
+An access token whose time was not moved ends at the `expires_at` it came with. One that the
+check had given that same `expires_at` thirteen hours before was refused by the check 65 seconds
+after it, and by the library service, the catalog and the store's wishlist in the minute after
+that. [An access token Epic no longer accepts](#an-access-token-epic-no-longer-accepts) says
+how. [validated 2026-12-29] Whether a token whose time was moved ends at the later time is
+[not yet known](#not-yet-known).
 
 ### Checking a sign-in
 
@@ -215,6 +220,26 @@ wrong code and for a wrong refresh token alike, and `error_description`, the sam
 - `errors.com.epicgames.oauth.corrective_action_required`: Epic wants the player to do something
   first, such as accept a new EULA or privacy policy, on Epic's own site. The sign-in is not
   dead; it is refused until they have.
+
+### An access token Epic no longer accepts
+
+An access token past its time is answered 401, and not the same by every service:
+[validated 2026-12-29]
+
+- [The check](#checking-a-sign-in) answers `errors.com.epicgames.common.oauth.invalid_token`
+  (numeric 1014), with the message "The OAuthToken you are using is not valid".
+- The library service and the catalog answer
+  `errors.com.epicgames.common.authentication.token_verification_failed` (numeric 1031), with
+  the message "Sorry we couldn't validate your token. Please try with a new token."
+- The GraphQL service answers 200. For the wishlist, `data.Wishlist.wishlistItems` was null and
+  `errors` had one entry with `status` 401, the message `WishlistQuery/wishlistItems: Request
+  failed with status code 401`, and a `serviceResponse` holding
+  `token_verification_failed` and 1031 with the message "Something went wrong." So here the
+  refusal is in the entry's `status`, not in the answer's own.
+
+Each of the three 401 answers has `X-Epic-Error-Code` and `X-Epic-Error-Name` headers holding
+the numeric code and the `errorCode`. [validated 2026-12-29] Neither code is the one an answer
+without any token has, which is `authentication_failed` (numeric 1032).
 
 ## The library
 
@@ -1170,13 +1195,9 @@ What is still open, by what it would take to settle it.
 
 **Time.** The prototype can settle these by waiting:
 
-- **How long an access token works.** Whether one stops at the `expires_at` it came with when
-  no refresh token of its session has been used since, and whether one whose time was moved
-  stops at the later time. Two sign-ins whose time was never moved reach theirs 36 hours after
-  they were made; the session whose time was moved reaches its own 36 hours after its refresh
-  token was last used. Using any refresh token of a session before then moves its time again.
-- **What an access token past its time gets.** The status and error the check and the other
-  services answer with.
+- **How long an access token whose time was moved works.** Whether it stops at the later time
+  [the check](#checking-a-sign-in) gives. A session reaches that time 36 hours after its refresh
+  token was last used, and using any refresh token of the session before then moves it again.
 - **When the check repeats an answer.** Whether it keeps one answer for each session or for
   each token, for how long, and whether only a token past the `expires_at` it came with is
   answered with another token.
