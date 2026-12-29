@@ -343,18 +343,18 @@ func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profi
 			PlayerProfile *Profile `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"id": accountID}, &data)
-	profile := data.PlayerProfile.PlayerProfile
-	if answer := beside(err); answer != nil && profile != nil {
-		return *profile, ranToEnd(name, answer.GraphQL, true)
-	}
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"id": accountID}, &data)
 	if err != nil {
 		return Profile{}, err
 	}
+	profile := data.PlayerProfile.PlayerProfile
 	if profile == nil {
-		return Profile{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no profile and no error"))
+		if len(entries) == 0 {
+			return Profile{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no profile and no error"))
+		}
+		return Profile{}, outcome(name, entries, false, nil)
 	}
-	return *profile, nil
+	return *profile, outcome(name, entries, true, nil)
 }
 
 // ProfileAchievements is Epic's answer about a player's progress in one
@@ -410,8 +410,13 @@ func (c *Client) profileAchievements(ctx context.Context, s SignIn, name, accoun
 		} `json:"PlayerProfile"`
 	}
 	r := call{name: name, signIn: s, needs: needsNothing}
-	if err := c.graphql(ctx, r, query, map[string]any{"id": accountID, "pid": productID}, &data); err != nil {
+	entries, err := c.graphql(ctx, r, query, map[string]any{"id": accountID, "pid": productID}, &data)
+	if err != nil {
 		return ProfileAchievements{}, err
+	}
+	if len(entries) > 0 {
+		// Nothing is kept of a record that came with errors.
+		return ProfileAchievements{}, outcome(name, entries, false, nil)
 	}
 	profile := data.PlayerProfile.PlayerProfile
 	if profile == nil || profile.ProductAchievements == nil {

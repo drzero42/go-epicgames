@@ -870,6 +870,29 @@ func TestAStoreLibraryPageWithErrorsIsAPartialAnswer(t *testing.T) {
 	checkKind(t, err, "")
 }
 
+func TestAStoreLibraryPageThatFailedWholeIsTheZeroPage(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   Sentinel
+	}{
+		{"a status that is not 2xx", 500, `{"errors":[{"message":"Invalid request","status":500}]}`, ""},
+		{"data that does not decode", 200, `{"data":{"Library":{"libraryItems":{"records":[{"namespace":"ns1"},{"namespace":2}],
+			"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}}}`, ErrUnexpectedAnswer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := store(t, func(string, map[string]any) (int, string) { return tt.status, tt.body })
+			page, err := c.StoreLibraryPage(context.Background(), testSignIn(), StoreLibraryParams{}, "")
+			checkKind(t, err, tt.want)
+			if page.Records != nil || page.NextCursor != "" || page.StateToken != "" {
+				t.Errorf("got %+v, want the zero page", page)
+			}
+		})
+	}
+}
+
 func TestAStoreLibraryCutShortHasTheKindOfWhatEndedIt(t *testing.T) {
 	// The first page comes with an entry of status 404 beside it, and the
 	// second is what ends the reading.

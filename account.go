@@ -83,8 +83,13 @@ func (c *Client) MyAccount(ctx context.Context, s SignIn) (StoreAccount, error) 
 			MyAccount *StoreAccount `json:"myAccount"`
 		} `json:"Account"`
 	}
-	if err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, nil, &data); err != nil {
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, nil, &data)
+	if err != nil {
 		return StoreAccount{}, err
+	}
+	if len(entries) > 0 {
+		// Nothing is kept of an account that came with errors.
+		return StoreAccount{}, outcome(name, entries, false, nil)
 	}
 	if data.Account.MyAccount == nil {
 		return StoreAccount{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no account and no error"))
@@ -106,15 +111,20 @@ type AccountName struct {
 // When the store does send errors, the call returns the error alone, never
 // [ErrPartial]: Epic has not been seen to fail for some of the accounts.
 func (c *Client) Accounts(ctx context.Context, s SignIn, accountIDs []string) ([]AccountName, error) {
+	const name = "accounts"
 	const query = "query ($ids: [String]!) { Account { accounts(accountIds: $ids) { id displayName } } }"
 	var data struct {
 		Account struct {
 			Accounts []AccountName `json:"accounts"`
 		} `json:"Account"`
 	}
-	r := call{name: "accounts", signIn: s, needs: needsNothing}
-	if err := c.graphql(ctx, r, query, map[string]any{"ids": accountIDs}, &data); err != nil {
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"ids": accountIDs}, &data)
+	if err != nil {
 		return nil, err
+	}
+	if len(entries) > 0 {
+		// Nothing is kept of a list that came with errors.
+		return nil, outcome(name, entries, false, nil)
 	}
 	return data.Account.Accounts, nil
 }

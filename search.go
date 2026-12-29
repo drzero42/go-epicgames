@@ -183,6 +183,16 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 // When the store sends errors beside the offers, the page is returned with an
 // error that is [ErrPartial] and holds what Epic said about each failure.
 func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchParams, start int) (StoreSearchPage, error) {
+	page, entries, err := c.readStoreSearchPage(ctx, s, p, start)
+	if err != nil {
+		return StoreSearchPage{}, err
+	}
+	return page, outcome(storeSearch, entries, len(page.Offers) > 0, nil)
+}
+
+// readStoreSearchPage reads one page as [Client.StoreSearchPage] does, and
+// returns the errors Epic sent with it as they are.
+func (c *Client) readStoreSearchPage(ctx context.Context, s SignIn, p StoreSearchParams, start int) (StoreSearchPage, []GraphQLError, error) {
 	query, variables := p.query(start)
 	var data struct {
 		Catalog struct {
@@ -196,21 +206,17 @@ func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchPar
 			} `json:"searchStore"`
 		} `json:"Catalog"`
 	}
-	err := c.graphql(ctx, call{name: storeSearch, signIn: s, needs: needsNothing}, query, variables, &data)
+	entries, err := c.graphql(ctx, call{name: storeSearch, signIn: s, needs: needsNothing}, query, variables, &data)
+	if err != nil {
+		return StoreSearchPage{}, nil, err
+	}
 	found := data.Catalog.SearchStore
-	page := StoreSearchPage{
+	return StoreSearchPage{
 		Offers: found.Elements,
 		Start:  found.Paging.Start,
 		Count:  found.Paging.Count,
 		Total:  found.Paging.Total,
-	}
-	if answer := beside(err); answer != nil {
-		return page, ranToEnd(storeSearch, answer.GraphQL, len(page.Offers) > 0)
-	}
-	if err != nil {
-		return StoreSearchPage{}, err
-	}
-	return page, nil
+	}, entries, nil
 }
 
 // StoreSearch searches the store and reads the offers found, page by page, in
@@ -238,15 +244,20 @@ func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams,
 	// The cursor is only what follow tells the pages apart by.
 	start := 0
 	perPage := p.Count
-	return follow(ServiceStore, storeSearch, func(string) ([]StoreOffer, string, error) {
+	var failed []GraphQLError
+	offers, err := follow(ServiceStore, storeSearch, func(string) ([]StoreOffer, string, error) {
 		// The last page asks for no more offers than are still wanted.
 		p.Count = most - start
 		if perPage != 0 {
 			p.Count = min(perPage, p.Count)
 		}
-		page, err := c.StoreSearchPage(ctx, s, p, start)
-		if err != nil && len(page.Offers) == 0 {
+		page, entries, err := c.readStoreSearchPage(ctx, s, p, start)
+		if err != nil {
 			return nil, "", err
+		}
+		if len(page.Offers) == 0 && len(entries) > 0 {
+			// Epic gave nothing of this page, which ends the reading.
+			return nil, "", outcome(storeSearch, entries, false, nil)
 		}
 		// Past the last page it gives, Epic gives that page again: what comes
 		// before the offer asked for has been read already.
@@ -254,11 +265,13 @@ func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams,
 		if read > 0 && read >= len(page.Offers) {
 			return nil, "", fmt.Errorf("%w: the first %d of %d", ErrSearchLimit, start, page.Total)
 		}
+		failed = append(failed, entries...)
 		start = page.Start + page.Count
 		next := ""
 		if start < min(page.Total, most) {
 			next = strconv.Itoa(start)
 		}
-		return page.Offers[read:], next, err
+		return page.Offers[read:], next, nil
 	})
+	return offers, outcome(storeSearch, failed, len(offers) > 0, err)
 }

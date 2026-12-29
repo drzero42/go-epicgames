@@ -223,15 +223,12 @@ func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]Wi
 			} `json:"wishlistItems"`
 		} `json:"Wishlist"`
 	}
-	err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, variables, &data)
-	items := data.Wishlist.WishlistItems.Elements
-	if answer := beside(err); answer != nil {
-		return items, ranToEnd(name, answer.GraphQL, len(items) > 0)
-	}
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, variables, &data)
 	if err != nil {
 		return nil, err
 	}
-	return items, nil
+	items := data.Wishlist.WishlistItems.Elements
+	return items, outcome(name, entries, len(items) > 0, nil)
 }
 
 // StoreLibraryRecord is one record of the account's library as the store's
@@ -384,6 +381,16 @@ const storeLibrary = "store library"
 // some records' catalog items: the page is then returned with an error that
 // is [ErrPartial], and those records have no CatalogItem.
 func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, error) {
+	page, entries, err := c.readStoreLibraryPage(ctx, s, p, cursor)
+	if err != nil {
+		return StoreLibraryPage{}, err
+	}
+	return page, outcome(storeLibrary, entries, len(page.Records) > 0, nil)
+}
+
+// readStoreLibraryPage reads one page as [Client.StoreLibraryPage] does, and
+// returns the errors Epic sent with it as they are.
+func (c *Client) readStoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryParams, cursor string) (StoreLibraryPage, []GraphQLError, error) {
 	selection := "namespace catalogItemId appName productId sandboxName sandboxType recordType " +
 		"acquisitionDate availableDate dependencies { namespace catalogItemId }"
 	if p.CatalogItem {
@@ -399,7 +406,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		// strings too.
 		list, err := json.Marshal(p.IncludeNamespaces)
 		if err != nil {
-			return StoreLibraryPage{}, fmt.Errorf("epicgames: %s: %w", storeLibrary, err)
+			return StoreLibraryPage{}, nil, fmt.Errorf("epicgames: %s: %w", storeLibrary, err)
 		}
 		args += ", params: { includeNs: " + string(list) + " }"
 	}
@@ -424,7 +431,10 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 			} `json:"libraryItems"`
 		} `json:"Library"`
 	}
-	err := c.graphql(ctx, call{name: storeLibrary, signIn: s, needs: needsSignIn}, query, variables, &data)
+	entries, err := c.graphql(ctx, call{name: storeLibrary, signIn: s, needs: needsSignIn}, query, variables, &data)
+	if err != nil {
+		return StoreLibraryPage{}, nil, err
+	}
 	items := data.Library.LibraryItems
 	page := StoreLibraryPage{
 		Records:    make([]StoreLibraryRecord, len(items.Records)),
@@ -435,10 +445,7 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 		page.Records[i] = rec.StoreLibraryRecord
 		page.Records[i].Achievements = rec.Achievements.game()
 	}
-	if answer := beside(err); answer != nil {
-		return page, ranToEnd(storeLibrary, answer.GraphQL, len(page.Records) > 0)
-	}
-	return page, err
+	return page, entries, nil
 }
 
 // StoreLibrary reads the account's whole library from the store, page by
@@ -454,8 +461,18 @@ func (c *Client) StoreLibraryPage(ctx context.Context, s SignIn, p StoreLibraryP
 // whole, the records of the pages before it are returned with the error,
 // which is not [ErrPartial].
 func (c *Client) StoreLibrary(ctx context.Context, s SignIn, p StoreLibraryParams) ([]StoreLibraryRecord, error) {
-	return follow(ServiceStore, storeLibrary, func(cursor string) ([]StoreLibraryRecord, string, error) {
-		page, err := c.StoreLibraryPage(ctx, s, p, cursor)
-		return page.Records, page.NextCursor, err
+	var failed []GraphQLError
+	records, err := follow(ServiceStore, storeLibrary, func(cursor string) ([]StoreLibraryRecord, string, error) {
+		page, entries, err := c.readStoreLibraryPage(ctx, s, p, cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(page.Records) == 0 && len(entries) > 0 {
+			// Epic gave nothing of this page, which ends the reading.
+			return nil, "", outcome(storeLibrary, entries, false, nil)
+		}
+		failed = append(failed, entries...)
+		return page.Records, page.NextCursor, nil
 	})
+	return records, outcome(storeLibrary, failed, len(records) > 0, err)
 }
