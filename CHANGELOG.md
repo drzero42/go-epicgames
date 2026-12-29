@@ -2,6 +2,16 @@
 
 ## 0.3.0 (2026-12-29)
 
+### Summary
+
+Until now, the library could find an offer in the store and tell you what it costs, but not where to send someone who wants to see it. An offer carries two slugs that look like the address of its page, and often neither one is. This release gives you the pages Epic itself names for an offer, so you can link to the right one.
+
+Some offers have no page at all, mostly DLC and add-ons. Epic answers with an error for some of them, but the library treats that as an ordinary answer: you get the offer with everything else about it, and the call succeeds.
+
+* **Store pages:** `StoreOffer` has a new field, `OfferMappings`, with the `PageSlug` and `PageType` of each page. It is filled in by `StoreOffers`, by `StoreSearch` and `StoreSearchPage` with `Details`, and by `Wishlist` with `Offers`. If it is empty, the offer has no page or, when the call returned `ErrPartial`, Epic may have failed to give it.
+* **Slugs:** `ProductSlug` and `URLSlug` are not reliable for links. If you build links from them, use `PageSlug` instead.
+* **More requests for long lists:** `StoreOffers` now fits 26 offers in a request instead of 28 with a country, and 32 instead of 34 without.
+
 ## What's Changed
 * feat: return an offer's store pages by @drzero42 in https://github.com/drzero42/go-epicgames/pull/35
 
