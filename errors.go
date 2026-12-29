@@ -54,9 +54,10 @@ const (
 	// ErrUnreachable: the request got no answer from Epic.
 	ErrUnreachable Sentinel = "epicgames: Epic could not be reached"
 	// ErrUnexpectedAnswer: Epic answered with something the client does not
-	// understand: a page that is not JSON, or JSON of another shape than
-	// expected. It usually means Epic has changed, or no longer accepts the
-	// client's user-agent.
+	// understand: a page that is not JSON, JSON of another shape than
+	// expected, or a redirect, whether or not the HTTP client followed it. It
+	// usually means Epic has changed, or no longer accepts the client's
+	// user-agent.
 	ErrUnexpectedAnswer Sentinel = "epicgames: Epic answered with something unexpected"
 	// ErrSearchLimit: a search of the store found more offers than Epic lets
 	// anyone read, which is the first 10,000. Those are returned with the
@@ -74,12 +75,19 @@ const (
 // Error is a failure Epic answered with. It says which service answered
 // what, so "Epic changed" can be told from "the player must sign in again".
 type Error struct {
-	// Service is the service that answered and Call what it was asked for,
+	// Service is the service that was asked and Call what it was asked for,
 	// in words. Neither holds a token or an account id.
 	Service Service
 	Call    string
 	// Status is the HTTP status of the answer.
 	Status int
+
+	// RedirectedTo is the host that answered, when Epic redirected the
+	// request there and the caller's HTTP client followed. It is empty for an
+	// answer to the request as it was sent. What the host answered is then
+	// left out, but for Status and ContentType: it is no answer to what was
+	// asked. Only the host is kept, as an address can hold an account id.
+	RedirectedTo string
 
 	// Code, NumericCode, Message and MessageVars are Epic's error document:
 	// errorCode, numericErrorCode, errorMessage and messageVars. They are
@@ -94,7 +102,8 @@ type Error struct {
 	GraphQL []GraphQLError
 
 	// ContentType and Body describe an answer that was neither of the two:
-	// Body is the start of what Epic sent.
+	// Body is the start of what Epic sent. After a redirect there is only
+	// ContentType.
 	ContentType string
 	Body        string
 
@@ -142,6 +151,10 @@ type GraphQLLocation struct {
 const maxMessage = 200
 
 func (e *Error) Error() string {
+	if e.RedirectedTo != "" {
+		return fmt.Sprintf("epicgames: %s: the %s service redirected the request to %s, which answered %d with %q",
+			e.Call, e.Service, e.RedirectedTo, e.Status, e.ContentType)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "epicgames: %s: the %s service answered %d", e.Call, e.Service, e.Status)
 	switch {
@@ -183,6 +196,9 @@ func (e *Error) Is(target error) bool {
 	s, ok := target.(Sentinel)
 	if !ok {
 		return false
+	}
+	if e.RedirectedTo != "" || e.Status >= 300 && e.Status < 400 {
+		return s == ErrUnexpectedAnswer
 	}
 	switch s {
 	case ErrCodeRefused:

@@ -136,7 +136,9 @@ func (c *Client) send(ctx context.Context, r call) ([]byte, error) {
 	}
 }
 
-// roundTrip makes the request once.
+// roundTrip makes the request once. An answer that came through a redirect
+// is an error, whatever it says: it answers a request the client did not
+// write, which may have lost its body on the way.
 func (c *Client) roundTrip(ctx context.Context, r call) (int, http.Header, []byte, error) {
 	var reqBody io.Reader
 	if r.body != nil {
@@ -169,6 +171,14 @@ func (c *Client) roundTrip(ctx context.Context, r call) (int, http.Header, []byt
 	}
 	if err != nil {
 		return 0, nil, nil, c.transportError(ctx, r, err)
+	}
+	// Response is the redirect that made the HTTP client send this request.
+	// It survives a transport that sends a copy of the request it is given.
+	if answered := resp.Request; answered != nil && answered.Response != nil {
+		return 0, nil, nil, &Error{
+			Service: r.service, Call: r.name, Status: resp.StatusCode,
+			RedirectedTo: answered.URL.Host, ContentType: resp.Header.Get("Content-Type"),
+		}
 	}
 	return resp.StatusCode, resp.Header, body, nil
 }

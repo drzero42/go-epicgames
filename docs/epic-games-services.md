@@ -24,20 +24,42 @@ user-agent below. [validated 2026-12-27]
 A sign-in belongs to the client id it was made with: it can only be renewed with the same id and
 secret.
 
-The user-agents matter to the store's GraphQL service only, as far as seen:
+The user-agents matter to the store's GraphQL service only, as far as seen. The account, library
+and catalog services answered the same with a browser's user-agent, a made-up one and none at all.
 [validated 2026-12-27]
 
-- The account, library and catalog services answered the same with a browser's user-agent, a
-  made-up one and none at all.
-- The GraphQL service answered a made-up user-agent, and a launcher user-agent with a made-up
-  newer version, as it answers the one above. With no user-agent, or a browser's, it answered
-  403 with an HTML challenge page (`Content-Type: text/html`) in place of JSON. With the first
-  user-agent above it answered 400 and the error "GraphQL operations must contain a non-empty
-  `query` or a `persistedQuery` extension", though the query was sent.
+The GraphQL service answers a query sent without a sign-in by its user-agent:
+[validated 2026-12-29]
 
-So a user-agent the GraphQL service no longer accepts shows as a 403 that is not JSON, or as
-that 400. Epic has refused or challenged requests over user-agents before; see [What has changed
-before](#what-has-changed-before).
+| User-agent | Answer |
+|---|---|
+| The store's, above | 200, JSON |
+| A launcher's with a made-up newer version, `EpicGamesLauncher/19.1.2-…` | 200, JSON |
+| `go-epicgames-prototype` | 200, JSON |
+| Three made-up ones without "epicgames" in them, one of them shaped like the launcher's | 302 |
+| The other services', above | 302 |
+| A browser's | 302 |
+| `curl/8.0`, and none at all | 403 |
+
+- The 302 has `Content-Type: text/html`, a page that loads hCaptcha, and
+  `Location: https://store.epicgames.com:443/graphql`. [validated 2026-12-29]
+- The 403 has `Content-Type: text/html`, a challenge page, and the header
+  `cf-mitigated: challenge`. [validated 2026-12-29]
+- A GET to the address in the 302, which is what many HTTP clients send when they follow a 302 to
+  a POST, is answered 400 with JSON and the error "GraphQL operations must contain a non-empty
+  `query` or a `persistedQuery` extension": the query is lost on the way. That 400 is where
+  following the redirect ends, not an answer to the user-agent. [validated 2026-12-29]
+
+Every user-agent answered with JSON had "epicgames" in it, in capitals or not. Whether that is
+the rule is not known. A browser's user-agent got the 403 on 2026-12-27, in a request with a
+sign-in that would have followed a redirect, and the 302 on 2026-12-29, in one without a sign-in
+that would not. Whether Epic changed in between or the requests' differences account for it
+cannot be told.
+
+So a user-agent the GraphQL service no longer accepts shows as a 302 to another host or as a 403,
+neither of them JSON, and to a client that follows redirects the 302 shows as whatever the other
+host answers. Epic has refused or challenged requests over user-agents before; see [What has
+changed before](#what-has-changed-before).
 
 Which calls need a sign-in: [validated 2026-12-27]
 
@@ -1146,6 +1168,9 @@ time until Epic limits the account, for a time nobody knows:
   `prePurchase`, a boolean, and with every value tried it found what it finds without them. It
   takes `storeId`, a string, too, and found nothing with every value tried. Other arguments may
   exist.
+- **Which user-agents the GraphQL service accepts.** Every one it answered with JSON had
+  "epicgames" in it, but few were tried. Nor is it known whether a sign-in changes what a
+  browser's user-agent gets.
 - **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
   queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
   the fields found can only be found by asking for each. The other services send whole documents,

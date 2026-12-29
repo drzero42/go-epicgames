@@ -3,7 +3,9 @@ package epicgames
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -215,6 +217,109 @@ func TestAnAnswerThatIsNotEpics(t *testing.T) {
 			var e *Error
 			if !errors.As(err, &e) || e.Service != ServiceStore || e.Status != tt.status {
 				t.Errorf("the error does not say which service answered what: %#v", err)
+			}
+		})
+	}
+}
+
+func TestARedirectedStoreCallIsAnUnexpectedAnswer(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("the redirect was followed with a %s, want a GET", r.Method)
+		}
+		answer(w, http.StatusBadRequest, `{"errors":[{"message":"GraphQL operations must contain a non-empty query","status":500}]}`)
+	}))
+	defer elsewhere.Close()
+	c, _ := newFake(t, func(w http.ResponseWriter, r request) {
+		w.Header().Set("Location", elsewhere.URL+"/moved/account-1?id=account-1")
+		w.WriteHeader(http.StatusFound)
+	})
+
+	_, err := c.MyAccount(context.Background(), testSignIn())
+
+	checkKind(t, err, ErrUnexpectedAnswer)
+	host := strings.TrimPrefix(elsewhere.URL, "http://")
+	var e *Error
+	if !errors.As(err, &e) || e.Service != ServiceStore || e.Status != http.StatusBadRequest || e.RedirectedTo != host {
+		t.Errorf("the error does not say which service was redirected where: %#v", err)
+	}
+	if !strings.Contains(err.Error(), "redirected") || !strings.Contains(err.Error(), host) {
+		t.Errorf("the error does not name the redirect: %v", err)
+	}
+	if all := fmt.Sprintf("%v %+v", err, *e); strings.Contains(all, "moved") || strings.Contains(all, "account-1") {
+		t.Errorf("the error holds more of the redirect's address than its host: %s", all)
+	}
+}
+
+func TestWhateverARedirectEndsInIsAnUnexpectedAnswer(t *testing.T) {
+	const refused = `{"errorCode":"errors.com.epicgames.account.auth_token.invalid_refresh_token","errorMessage":"Sorry"}`
+	store := func(c *Client) error { _, err := c.MyAccount(context.Background(), testSignIn()); return err }
+	library := func(c *Client) error { _, err := c.Playtime(context.Background(), testSignIn()); return err }
+	account := func(c *Client) error { _, err := c.Renew(context.Background(), testSignIn()); return err }
+	tests := []struct {
+		name   string
+		call   func(c *Client) error
+		status int
+		body   string
+	}{
+		{"a success from the store", store, http.StatusOK, `{"data":{"Account":{"myAccount":{"id":"account-1"}}}}`},
+		{"a success from the library", library, http.StatusOK, `[]`},
+		{"a sign-in", account, http.StatusOK, `{"access_token":"access-2"}`},
+		{"a dead sign-in", account, http.StatusBadRequest, refused},
+		{"401", library, http.StatusUnauthorized, refused},
+		{"403", library, http.StatusForbidden, refused},
+		{"404", library, http.StatusNotFound, refused},
+		{"429", library, http.StatusTooManyRequests, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) {
+				if r.Path != "/elsewhere" {
+					w.Header().Set("Location", "/elsewhere")
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				answer(w, tt.status, tt.body)
+			})
+			err := tt.call(c)
+			checkKind(t, err, ErrUnexpectedAnswer)
+			var e *Error
+			if !errors.As(err, &e) || e.Status != tt.status || e.RedirectedTo == "" {
+				t.Errorf("the error does not say what answered after the redirect: %#v", err)
+			}
+			if len(f.seen()) != 2 || len(f.waited()) != 0 {
+				t.Errorf("%d requests and waits %v, want the call, the redirect and no wait", len(f.seen()), f.waited())
+			}
+		})
+	}
+}
+
+func TestARedirectTheHTTPClientDoesNotFollowIsAnUnexpectedAnswer(t *testing.T) {
+	tests := []struct{ name, contentType, body string }{
+		{"a page", "text/html", "<html>302 Found</html>"},
+		{"GraphQL errors", "application/json", `{"errors":[{"message":"Sorry","status":404}]}`},
+		{"Epic's error document", "application/json", `{"errorCode":"errors.com.epicgames.account.auth_token.invalid_refresh_token"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) {
+				w.Header().Set("Content-Type", tt.contentType)
+				w.Header().Set("Location", "/elsewhere")
+				w.WriteHeader(http.StatusFound)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			// The fake's own HTTP client, which the caller would have set up so.
+			f.srv.Client().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+			_, err := c.MyAccount(context.Background(), testSignIn())
+
+			checkKind(t, err, ErrUnexpectedAnswer)
+			var e *Error
+			if !errors.As(err, &e) || e.Status != http.StatusFound || e.RedirectedTo != "" {
+				t.Errorf("the error does not say Epic answered with the redirect itself: %#v", err)
+			}
+			if len(f.seen()) != 1 {
+				t.Errorf("%d requests were made, want 1", len(f.seen()))
 			}
 		})
 	}
