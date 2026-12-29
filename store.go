@@ -37,6 +37,15 @@ type StoreOffer struct {
 	Tags             []StoreTag       `json:"tags"`
 	CustomAttributes []StoreAttribute `json:"customAttributes"`
 
+	// OfferMappings are the store pages that show the offer. A base game or a
+	// bundle has been seen to have one, of type "productHome", and an edition,
+	// a DLC or an add-on one of type "offer". Nil and empty both mean that the
+	// offer has no page: Epic answers either way. It is also nil when the call
+	// did not ask for it, and when Epic failed to give it, which the call's
+	// error then says. ProductSlug and URLSlug are not the page's address,
+	// though either can be the same as its slug.
+	OfferMappings []StoreOfferMapping `json:"offerMappings"`
+
 	// Price is what the offer costs in the country asked for. It is nil
 	// when no price was asked for, and when Epic gives no price for it: a
 	// country it does not know gets none, and no error, but a search with such
@@ -60,6 +69,12 @@ type StoreOfferItem struct {
 type StoreTag struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+// StoreOfferMapping is one of the store's pages that show a [StoreOffer].
+type StoreOfferMapping struct {
+	PageSlug string `json:"pageSlug"`
+	PageType string `json:"pageType"`
 }
 
 // StoreAttribute is one free-form detail, as the store gives them: a list
@@ -100,7 +115,7 @@ const storeOfferSelection = "id namespace title description longDescription offe
 	"productSlug urlSlug url developer seller { id name } " +
 	"effectiveDate expiryDate releaseDate isCodeRedemptionOnly " +
 	"keyImages { type url } items { id namespace } categories { path } tags { id name } " +
-	"customAttributes { key value }"
+	"customAttributes { key value } offerMappings { pageSlug pageType }"
 
 // priceIn selects what an offer costs in country, whatever country holds.
 func priceIn(country string) selectionSet {
@@ -133,7 +148,9 @@ func (c *Client) StorePrices(ctx context.Context, s SignIn, country string, offe
 // has, and with the price in the country given, or without a price when
 // country is empty. It needs no sign-in.
 //
-// The answer is as [Client.StorePrices] gives it, [ErrPartial] included.
+// The answer is as [Client.StorePrices] gives it, [ErrPartial] included. That
+// Epic has no store page for an offer is not a failure: the offer comes without
+// OfferMappings.
 func (c *Client) StoreOffers(ctx context.Context, s SignIn, country string, offers []OfferRef) (map[OfferRef]*StoreOffer, error) {
 	selection := selectionSet{text: storeOfferSelection}
 	if country != "" {
@@ -196,6 +213,11 @@ type WishlistParams struct {
 // without its Offer. That counts as a failure whatever its status, a 404
 // too: unlike in [Client.StorePrices], how Epic answers here for an offer it
 // no longer has is not known.
+//
+// A 404 for an offer's store pages alone is no failure: the offer comes without
+// OfferMappings. How Epic answers here for an offer without a page has not
+// been seen either, and this goes by how it answers in [Client.StoreOffers]
+// and a search.
 func (c *Client) Wishlist(ctx context.Context, s SignIn, p WishlistParams) ([]WishlistItem, error) {
 	const name = "wishlist"
 	var offer selectionSet

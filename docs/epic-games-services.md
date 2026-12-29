@@ -662,12 +662,37 @@ The offer also has these fields: `id`, `namespace`, `title`, `description`, `lon
 `productSlug`, `urlSlug`, `url`, `developer`, `seller` (`id`, `name`), `keyImages` (`type`,
 `url`), `items` (`id`, `namespace`), `categories` (`path`), `tags` (`id`, `name`) and
 `customAttributes` (`key`, `value`). [validated 2026-12-28] An entry of `items` also has `title`,
-`categories` (`path`), `releaseInfo` (`appId`) and `mainGameItem` (`id`). The offer also has
-`offerMappings`, the store pages that show it, each with `pageSlug` and `pageType`: a base game
-had one of type `productHome`, a DLC one of type `offer`. `catalogNs` has `mappings`, the same
-for every page of the namespace. `linkedOfferId`, `linkedOfferNs` and `linkedOffer` (an offer)
-were null on both. [validated 2026-12-28] The offer has more fields than
-these: the service does not list them, so each was found by asking for it.
+`categories` (`path`), `releaseInfo` (`appId`) and `mainGameItem` (`id`). `linkedOfferId`,
+`linkedOfferNs` and `linkedOffer` (an offer) were null on a base game and on a DLC.
+[validated 2026-12-28] The offer also has `offerMappings`, [its store pages](#an-offers-store-pages).
+It has more fields than these: the service does not list them, so each was found by asking for it.
+
+### An offer's store pages
+
+An offer's `offerMappings` is a list of the store pages that show it, each with `pageSlug` and
+`pageType`. Base games and bundles had one page, of type `productHome`; editions, DLC and add-ons
+had one of type `offer`. [validated 2026-12-29]
+
+An offer without a page comes in one of two ways:
+
+- **An empty list**, with no error: 27 of the 40 DLC in a search by type alone.
+  [validated 2026-12-29]
+- **A null with a 404.** The offer comes with its other fields and a null `offerMappings`, and
+  `errors` has an entry with `status` 404, the message `CatalogOffer/offerMappings: Request failed
+  with status code 404`, and a `serviceResponse` holding the error `errors.com.epicgames.not_found`.
+  10 of the same 40 were answered so. Through [a search](#searching-the-store) the entry's `path`
+  was `["Catalog","searchStore","elements",3,"offerMappings"]`, and through `Catalog.catalogOffer`
+  `["Catalog","n0","offerMappings"]`. The other offers in the request came as they do otherwise,
+  one with its page, and one Epic does not have as a null with a 404 of its own, at
+  `["Catalog","n2"]`. [validated 2026-12-29]
+
+The offer's `productSlug` and `urlSlug` are not its page's address. Compared with the `pageSlug`,
+40 offers of each kind, either of them was the same for none of the newest base games, 29 of the
+base games found for `the`, 9 of the newest editions and 31 of the newest DLC.
+[validated 2026-12-29]
+
+`catalogNs` has `mappings`, which lists every page of the namespace, whichever offer is asked
+about. [validated 2026-12-29]
 
 ### Searching the store
 
@@ -754,9 +779,9 @@ search can also take too long: the message is then `CatalogQuery/searchStore: ti
 exceeded` and the entry's `status` 200. It was seen for pages near the 10,000th offer, and the same
 page was given when asked for again. [validated 2026-12-28]
 
-A search can fail for part of an offer. Asked for each element's `offerMappings`, the store gave
-the offers, a null `offerMappings` on one of them, and an entry in `errors` with `status` 404 whose
-`path` was `["Catalog","searchStore","elements",1,"offerMappings"]`. [validated 2026-12-28]
+An entry in `errors` can also be about one field of one offer found, with the offers all there. It
+was seen for `offerMappings`, where a 404 says that the offer has [no store
+page](#an-offers-store-pages). [validated 2026-12-29]
 
 ## Achievements
 
@@ -1016,7 +1041,8 @@ error. An empty string gave this account the prices it got for `DK`. [validated 
 Without a sign-in, `wishlistItems` is null and `errors` has an entry with `status` 500 whose
 `path` is `["Wishlist","wishlistItems"]`: nothing came. [validated 2026-12-28] How the store
 answers when it fails for one entry's offer is not known. For a record's `catalogItem` in
-[the library](#library-items-from-the-store) it gives null and an entry in `errors`.
+[the library](#library-items-from-the-store) it gives null and an entry in `errors`. Nor is it known
+how it answers here for an offer without [a store page](#an-offers-store-pages).
 
 ### Finding a player's account id
 
@@ -1135,7 +1161,8 @@ What is still open, by what it would take to settle it.
   working codes; the prototype has not seen its answer, nor how long a code lasts.
 - **The wishlist.** What `order` and `isFirstTime` hold when they are not null, and what makes
   them so. The store's site was not seen to offer the player a way to put the wishlist in an
-  order, so nothing the player can do there is known to fill them in.
+  order, so nothing the player can do there is known to fill them in. And how an offer without a
+  store page is answered for here: that needs such an offer on the wishlist.
 
 **Another account.** These need an account, or things on one, that the prototype did not have:
 

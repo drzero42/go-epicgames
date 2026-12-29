@@ -16,10 +16,11 @@ import (
 // what it needs of it; the rest of r is filled in here.
 //
 // It returns the errors Epic sent in the answer, for the call to give to
-// outcome; data holds whatever came beside them. The error means that the
-// request failed whole, and then data is not to be used: there was no answer,
-// its status was not 2xx, it came from where a redirect led, it did not
-// decode, or it had neither data nor errors.
+// outcome; data holds whatever came beside them. Those that say an offer has
+// no store page are left out: see [GraphQLError.saysNoStorePage]. The error
+// means that the request failed whole, and then data is not to be used: there
+// was no answer, its status was not 2xx, it came from where a redirect led, it
+// did not decode, or it had neither data nor errors.
 func (c *Client) graphql(ctx context.Context, r call, query string, variables map[string]any, data any) ([]GraphQLError, error) {
 	if variables == nil {
 		variables = map[string]any{}
@@ -47,16 +48,24 @@ func (c *Client) graphql(ctx context.Context, r call, query string, variables ma
 	if err := decode(r, answer, &doc); err != nil {
 		return nil, err
 	}
+	failed := slices.DeleteFunc(doc.Errors, GraphQLError.saysNoStorePage)
 	hasData := len(doc.Data) > 0 && string(doc.Data) != "null"
 	if hasData {
 		if err := decode(r, doc.Data, data); err != nil {
 			return nil, err
 		}
 	}
-	if !hasData && len(doc.Errors) == 0 {
+	if !hasData && len(failed) == 0 {
 		return nil, unexpectedAnswer(r.service, r.name, errors.New("the answer has neither data nor errors"))
 	}
-	return doc.Errors, nil
+	return failed, nil
+}
+
+// saysNoStorePage reports whether the error says that an offer has no store
+// page, which Epic answers for some offers with a 404 for their offerMappings.
+// That is an answer, not a failure, whichever call asked for the offer.
+func (g GraphQLError) saysNoStorePage() bool {
+	return g.Status == http.StatusNotFound && len(g.Path) > 0 && g.Path[len(g.Path)-1] == "offerMappings"
 }
 
 // outcome is the error of a call to the store, and the one place that says

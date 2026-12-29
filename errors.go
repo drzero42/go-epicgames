@@ -98,7 +98,8 @@ type Error struct {
 	MessageVars []string
 
 	// GraphQL holds the errors of an answer from the store's GraphQL
-	// service.
+	// service, without those that only say Epic has no such offer or no store
+	// page for one, where the call takes that for an answer.
 	GraphQL []GraphQLError
 
 	// ContentType and Body describe an answer that was neither of the two:

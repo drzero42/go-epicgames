@@ -180,7 +180,9 @@ func (p StoreSearchParams) query(start int) (query string, variables map[string]
 // hold offers read before: the page's Start says where it begins.
 //
 // When the store sends errors beside the offers, the page is returned with an
-// error that is [ErrPartial] and holds what Epic said about each failure.
+// error that is [ErrPartial] and holds what Epic said about each failure. That
+// Epic has no store page for an offer is not one: the offer comes without
+// OfferMappings.
 func (c *Client) StoreSearchPage(ctx context.Context, s SignIn, p StoreSearchParams, start int) (StoreSearchPage, error) {
 	page, entries, err := c.readStoreSearchPage(ctx, s, p, start)
 	if err != nil {
@@ -234,8 +236,9 @@ func (c *Client) readStoreSearchPage(ctx context.Context, s SignIn, p StoreSearc
 //
 // The store can send a page with errors beside it. The reading goes on past
 // such a page, and the error is [ErrPartial] and holds what Epic said about
-// each failure. When a page fails whole, the offers of the pages before it
-// are returned with the error, which is not [ErrPartial].
+// each failure. As for [Client.StoreSearchPage], an offer without a store page
+// is not one. When a page fails whole, the offers of the pages before it are
+// returned with the error, which is not [ErrPartial].
 func (c *Client) StoreSearch(ctx context.Context, s SignIn, p StoreSearchParams, most int) ([]StoreOffer, error) {
 	if most <= 0 {
 		return nil, fmt.Errorf("epicgames: %s: the most offers to read must be above zero, not %d", storeSearch, most)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -576,6 +577,208 @@ func TestStoreOffersAsksForAPriceOnlyWithACountry(t *testing.T) {
 	if o.Title != "Offer" || o.Seller == nil || o.Seller.Name != "Seller" || o.Developer != "" || o.ExpiryDate != nil || o.ReleaseDate == nil ||
 		len(o.Tags) != 1 || o.Tags[0].Name != "Action" || len(o.CustomAttributes) != 1 || o.CustomAttributes[0].Key != "k" || len(o.Items) != 1 {
 		t.Errorf("the offer decoded wrongly: %+v", o)
+	}
+}
+
+func TestAnOfferComesWithItsStorePagesAsEpicGivesThem(t *testing.T) {
+	offers := []string{
+		`{"id":"offer-0","namespace":"ns","offerMappings":[{"pageSlug":"silk-043af6","pageType":"productHome"},{"pageSlug":"silk-b","pageType":"offer"}]}`,
+		`{"id":"offer-1","namespace":"ns","offerMappings":[]}`,
+		`{"id":"offer-2","namespace":"ns","offerMappings":null}`,
+	}
+	c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+		if !strings.Contains(query, "offerMappings { pageSlug pageType }") {
+			t.Errorf("the query does not ask for the offers' pages: %s", query)
+		}
+		switch {
+		case strings.Contains(query, "searchStore"):
+			return http.StatusOK, searchAnswer(0, 40, 3, offers...) + "}"
+		case strings.Contains(query, "Wishlist"):
+			return http.StatusOK, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"offer":` +
+				strings.Join(offers, `},{"offer":`) + `}]}}}}`
+		}
+		return http.StatusOK, perAlias("Catalog", query, func(i int) string { return offers[i] })
+	})
+	for name, read := range offerReaders(c, 3) {
+		t.Run(name, func(t *testing.T) {
+			got, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 3 {
+				t.Fatalf("got %d offers, want 3", len(got))
+			}
+			want := []StoreOfferMapping{{PageSlug: "silk-043af6", PageType: "productHome"}, {PageSlug: "silk-b", PageType: "offer"}}
+			if !slices.Equal(got[0].OfferMappings, want) {
+				t.Errorf("the pages are %+v, want %+v", got[0].OfferMappings, want)
+			}
+			if p := got[1].OfferMappings; p == nil || len(p) != 0 {
+				t.Errorf("an empty list gave %#v, want an empty slice that is not nil", p)
+			}
+			if got[2].OfferMappings != nil {
+				t.Errorf("a null gave %#v, want nil", got[2].OfferMappings)
+			}
+		})
+	}
+}
+
+// offerReaders are the calls that read offers with their full fields. Each
+// gives the offers named offer-0 and on that came, in that order. n is how
+// many offers there are to ask for.
+func offerReaders(c *Client, n int) map[string]func() ([]*StoreOffer, error) {
+	ctx := context.Background()
+	pointers := func(offers []StoreOffer) []*StoreOffer {
+		out := make([]*StoreOffer, len(offers))
+		for i := range offers {
+			out[i] = &offers[i]
+		}
+		return out
+	}
+	return map[string]func() ([]*StoreOffer, error){
+		"StoreOffers": func() ([]*StoreOffer, error) {
+			var refs []OfferRef
+			for _, id := range names("offer", n) {
+				refs = append(refs, OfferRef{Namespace: "ns", ID: id})
+			}
+			answered, err := c.StoreOffers(ctx, SignIn{}, "", refs)
+			var out []*StoreOffer
+			for _, ref := range refs {
+				if o := answered[ref]; o != nil {
+					out = append(out, o)
+				}
+			}
+			return out, err
+		},
+		"StoreSearchPage": func() ([]*StoreOffer, error) {
+			page, err := c.StoreSearchPage(ctx, SignIn{}, StoreSearchParams{Details: true}, 0)
+			return pointers(page.Offers), err
+		},
+		"StoreSearch": func() ([]*StoreOffer, error) {
+			offers, err := c.StoreSearch(ctx, SignIn{}, StoreSearchParams{Details: true}, 100)
+			return pointers(offers), err
+		},
+		"Wishlist": func() ([]*StoreOffer, error) {
+			items, err := c.Wishlist(ctx, testSignIn(), WishlistParams{Offers: true})
+			var out []*StoreOffer
+			for _, item := range items {
+				out = append(out, item.Offer)
+			}
+			return out, err
+		},
+	}
+}
+
+// fieldError is an error Epic sends for one field of the offer numbered offer.
+type fieldError struct {
+	offer  int
+	field  string
+	status int
+}
+
+// twoOffers answers a query from any of [offerReaders] with offer-0 and
+// offer-1, and with an error for each of failed.
+func twoOffers(query string, failed ...fieldError) string {
+	offers := []any{`{"id":"offer-0","namespace":"ns","title":"Offer 0"}`, `{"id":"offer-1","namespace":"ns","title":"Offer 1"}`}
+	data, path := `{"Catalog":{"n0":%s,"n1":%s}}`, `"Catalog","n%d"`
+	switch {
+	case strings.Contains(query, "searchStore"):
+		data = `{"Catalog":{"searchStore":{"elements":[%s,%s],"paging":{"start":0,"count":40,"total":2}}}}`
+		path = `"Catalog","searchStore","elements",%d`
+	case strings.Contains(query, "Wishlist"):
+		data = `{"Wishlist":{"wishlistItems":{"elements":[{"offer":%s},{"offer":%s}]}}}`
+		path = `"Wishlist","wishlistItems","elements",%d,"offer"`
+	}
+	entries := make([]string, len(failed))
+	for i, e := range failed {
+		entries[i] = fmt.Sprintf(`{"message":"CatalogOffer/%s: Request failed with status code %d","path":[%s,%q],"status":%d}`,
+			e.field, e.status, fmt.Sprintf(path, e.offer), e.field, e.status)
+	}
+	return `{"data":` + fmt.Sprintf(data, offers...) + `,"errors":[` + strings.Join(entries, ",") + `]}`
+}
+
+func TestAnOfferWithoutAStorePageIsNotAFailure(t *testing.T) {
+	c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+		return http.StatusOK, twoOffers(query, fieldError{0, "offerMappings", 404}, fieldError{1, "offerMappings", 404})
+	})
+	for name, read := range offerReaders(c, 2) {
+		t.Run(name, func(t *testing.T) {
+			got, err := read()
+			if err != nil {
+				t.Errorf("err = %v, want none: Epic answered that the offers have no page", err)
+			}
+			if len(got) != 2 || got[0].Title != "Offer 0" || got[1].Title != "Offer 1" {
+				t.Errorf("got %+v, want both offers with their other fields", got)
+			}
+		})
+	}
+}
+
+func TestOnlyA404ForItsStorePagesIsNoFailureOfAnOffer(t *testing.T) {
+	for _, failure := range []fieldError{{0, "offerMappings", 500}, {0, "tags", 404}} {
+		c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+			return http.StatusOK, twoOffers(query, fieldError{1, "offerMappings", 404}, failure)
+		})
+		for name, read := range offerReaders(c, 2) {
+			t.Run(fmt.Sprintf("%s %s %d", name, failure.field, failure.status), func(t *testing.T) {
+				got, err := read()
+				checkKind(t, err, ErrPartial)
+				var e *Error
+				if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Status != failure.status ||
+					!strings.Contains(e.GraphQL[0].Message, failure.field) {
+					t.Errorf("err = %+v, want the one failure and not the offer without a page", e)
+				}
+				if len(got) == 0 || got[len(got)-1].ID != "offer-1" {
+					t.Errorf("got %+v, want the offer without a page kept", got)
+				}
+			})
+		}
+	}
+}
+
+func TestStoreOffersTellsAnOfferWithoutAPageFromOneEpicDoesNotHave(t *testing.T) {
+	c, _ := store(t, func(string, map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Catalog":{
+				"n0":{"id":"offer-0","namespace":"ns","title":"No page","offerMappings":null},
+				"n1":{"id":"offer-1","namespace":"ns","title":"Page","offerMappings":[{"pageSlug":"page-1","pageType":"offer"}]},
+				"n2":null}},
+			"errors":[
+				{"message":"CatalogOffer/offerMappings: Request failed with status code 404","path":["Catalog","n0","offerMappings"],"status":404},
+				{"message":"CatalogQuery/catalogOffer: Request failed with status code 404","path":["Catalog","n2"],"status":404}]}`
+	})
+	refs := []OfferRef{{"ns", "offer-0"}, {"ns", "offer-1"}, {"ns", "offer-2"}}
+	offers, err := c.StoreOffers(context.Background(), SignIn{}, "", refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := offers[refs[0]]; o == nil || o.Title != "No page" || o.OfferMappings != nil {
+		t.Errorf("the offer without a page is %+v", o)
+	}
+	if o := offers[refs[1]]; o == nil || len(o.OfferMappings) != 1 || o.OfferMappings[0].PageSlug != "page-1" {
+		t.Errorf("the offer with a page is %+v", o)
+	}
+	if o, ok := offers[refs[2]]; !ok || o != nil {
+		t.Errorf("the offer Epic does not have is %+v (answered for: %v), want nil", o, ok)
+	}
+}
+
+func TestCallsForLessThanAnOffersDetailsAskForNoStorePages(t *testing.T) {
+	c, f := store(t, func(query string, _ map[string]any) (int, string) { return http.StatusOK, twoOffers(query) })
+	ctx := context.Background()
+	refs := []OfferRef{{"ns", "offer-0"}, {"ns", "offer-1"}}
+	_, prices := c.StorePrices(ctx, SignIn{}, "DK", refs)
+	_, page := c.StoreSearchPage(ctx, SignIn{}, StoreSearchParams{Country: "DK"}, 0)
+	_, search := c.StoreSearch(ctx, SignIn{}, StoreSearchParams{Country: "DK"}, 40)
+	_, wishlist := c.Wishlist(ctx, testSignIn(), WishlistParams{Country: "DK"})
+	if err := errors.Join(prices, page, search, wishlist); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.seen()); n != 4 {
+		t.Errorf("%d requests were made, want one a call", n)
+	}
+	for _, r := range f.seen() {
+		if query, _ := r.graphql(t); strings.Contains(query, "offerMappings") {
+			t.Errorf("the query asks for pages, which nobody chose: %s", query)
+		}
 	}
 }
 

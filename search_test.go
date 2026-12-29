@@ -157,8 +157,8 @@ const searchFailed = `{"data":{"Catalog":{"searchStore":null}},"errors":[{"messa
 	"path":["Catalog","searchStore"],"status":200}]}`
 
 // offerPartFailed ends an answer in which part of the first offer failed. It
-// has the shape the store was seen to give for offerMappings, here for a
-// field the client asks for.
+// has the shape the store was seen to give for offerMappings, here for
+// another field: a 404 for offerMappings is no failure.
 const offerPartFailed = `,"errors":[{"message":"CatalogOffer/tags: Request failed with status code 404",
 	"path":["Catalog","searchStore","elements",0,"tags"],"status":404}]}`
 
