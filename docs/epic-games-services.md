@@ -165,9 +165,19 @@ a minute after its own. The library service still answered a request for
 An access token whose time was not moved ends at the `expires_at` it came with. One that the
 check had given that same `expires_at` thirteen hours before was refused by the check 65 seconds
 after it, and by the library service, the catalog and the store's wishlist in the minute after
-that. [An access token Epic no longer accepts](#an-access-token-epic-no-longer-accepts) says
-how. [validated 2026-12-29] Whether a token whose time was moved ends at the later time is
-[not yet known](#not-yet-known).
+that. A second sign-in, of a session of its own, was refused by the check and the library
+service 39 seconds after its `expires_at`, with the same answers. [An access token Epic no longer accepts](#an-access-token-epic-no-longer-accepts)
+says how. [validated 2026-12-29]
+
+A sign-in whose access token has ended can still be renewed, and renewing does not bring the old
+access token back. 23 minutes after its access token ended, the first of those sign-ins was
+renewed from its refresh token: the answer was a new sign-in as any renewal gives, and its
+access token passed the check, while the old access token was still refused. The check gave
+the new access token a `session_id` other than the one the old token had while it worked, so
+sign-ins renewed one from another do not always share a session. [validated 2026-12-29]
+
+Whether a token whose time was moved ends at the later time is [not yet
+known](#not-yet-known).
 
 ### Checking a sign-in
 
