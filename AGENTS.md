@@ -93,6 +93,9 @@ merge. The PR title becomes the commit, so write it as a Conventional Commit: re
 cuts releases from them (`feat:` and `fix:` release; `chore:`, `docs:`, `ci:`, `refactor:` and
 `test:` do not). Before `v1` a breaking change (`feat!:`) raises the minor version.
 
+Cutting a release, its hand-written summary, overrides, 1.0.0: `docs/agents/releasing.md`. Read it
+before touching the release PR.
+
 ## Secrets
 
 A sign-in is a secret. The prototype reads and writes sign-ins only under `.local/`, which is
