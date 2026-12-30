@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 (2026-12-30)
+
+## What's Changed
+* fix: handle rate limit errors without an answer by @Pablo-Loyola-Tantaruna in https://github.com/drzero42/go-epicgames/pull/7
+* docs: record how long an access token lasts and how Epic refuses one past its expiry by @drzero42 in https://github.com/drzero42/go-epicgames/pull/38
+* docs: record what a renewal is refused with after the player signs out everywhere by @drzero42 in https://github.com/drzero42/go-epicgames/pull/40
+* fix: report a store call refused the access token as ErrUnauthorized by @drzero42 in https://github.com/drzero42/go-epicgames/pull/41
+
+## New Contributors
+* @Pablo-Loyola-Tantaruna made their first contribution in https://github.com/drzero42/go-epicgames/pull/7
+
+**Full Changelog**: https://github.com/drzero42/go-epicgames/compare/v0.3.0...v0.3.1
+
 ## 0.3.0 (2026-12-29)
 
 ### Summary
