@@ -29,10 +29,12 @@ const (
 	// not dead; it is refused until they have.
 	ErrCorrectiveAction Sentinel = "epicgames: Epic wants the player to accept something on its site first"
 	// ErrUnauthorized: Epic answered 401, so the access token is no longer
-	// accepted and renewing the sign-in is the thing to try. It is also what
-	// a call that needs a sign-in fails with when it is given none, and what
-	// a call that asks by the player's account id fails with when the sign-in
-	// has none: such a call is not sent to Epic.
+	// accepted and renewing the sign-in is the thing to try. From the store
+	// that means every entry in the failed answer has status 401, as for
+	// [ErrNotFound]. It is also what a call that needs a sign-in fails with
+	// when it is given none, and what a call that asks by the player's
+	// account id fails with when the sign-in has none: such a call is not
+	// sent to Epic.
 	ErrUnauthorized Sentinel = "epicgames: Epic did not accept the access token"
 	// ErrForbidden: the sign-in is good but may not read what was asked for,
 	// such as another account's entitlements.
@@ -209,15 +211,11 @@ func (e *Error) Is(target error) bool {
 	case ErrCorrectiveAction:
 		return e.Code == codeCorrectiveActionRequired
 	case ErrUnauthorized:
-		return e.Status == http.StatusUnauthorized
+		return e.Status == http.StatusUnauthorized || e.storeGaveOnly(http.StatusUnauthorized)
 	case ErrForbidden:
 		return e.Status == http.StatusForbidden && e.Code != ""
 	case ErrNotFound:
-		if e.Status == http.StatusNotFound {
-			return true
-		}
-		return e.reach == reachAll && len(e.GraphQL) > 0 &&
-			!slices.ContainsFunc(e.GraphQL, func(g GraphQLError) bool { return g.Status != http.StatusNotFound })
+		return e.Status == http.StatusNotFound || e.storeGaveOnly(http.StatusNotFound)
 	case ErrPartial:
 		return e.reach == reachPart
 	case ErrUnexpectedAnswer:
@@ -225,6 +223,14 @@ func (e *Error) Is(target error) bool {
 		return e.Code == "" && len(e.GraphQL) == 0 && e.Status != http.StatusTooManyRequests
 	}
 	return false
+}
+
+// storeGaveOnly reports whether the store gave nothing of what was asked for
+// and every entry it sent has the given status. The store answers 200 itself
+// and puts the status of the service that refused in each entry.
+func (e *Error) storeGaveOnly(status int) bool {
+	return e.reach == reachAll && len(e.GraphQL) > 0 &&
+		!slices.ContainsFunc(e.GraphQL, func(g GraphQLError) bool { return g.Status != status })
 }
 
 // UnreachableError is a request that got no answer: the name did not
