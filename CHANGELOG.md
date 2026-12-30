@@ -2,6 +2,21 @@
 
 ## 0.3.1 (2026-12-30)
 
+### Summary
+
+This release is about knowing when a sign-in has to be renewed. An access token lasts 36 hours, and Epic's store does not refuse an expired one the way its other services do: it answers the call as a success and puts the refusal inside. The library passed that on as an error of no particular kind, so a program that renews its sign-in on `ErrUnauthorized` never did so after a store call such as `Wishlist`.
+
+Such a call now fails with `ErrUnauthorized`, like a call to any other service. Behind the fix are two days of watching sign-ins run out, and `docs/epic-games-services.md` now says what was seen: when an access token ends, how each service refuses it, and what a renewal is refused with once the player has signed out everywhere.
+
+* **Expired access token on store calls:** `errors.Is(err, ErrUnauthorized)` is now true when the store gave nothing and every error it sent has status 401. A partial answer is still `ErrPartial`.
+* **Go by `ExpiresAt`:** an access token ends at the `ExpiresAt` its `SignIn` holds. Renewing can make Epic report a later time for older tokens of the same sign-in, but they were refused before it.
+* **Signed out everywhere:** a renewal is then refused with the error that is `ErrSignInAgain`, as the library already assumed.
+* A `RateLimitError` built without an `Answer` no longer panics.
+
+### Upgrading
+
+`ErrUnauthorized` now matches errors it did not match before. If your program renews the sign-in when it sees it, that now also happens after a store call, and there is nothing to change. If it treated an unrecognised error from `Wishlist`, `MyAccount` or `StoreLibrary` as something else, such as a reason to give up, check that `ErrUnauthorized` is tested first.
+
 ## What's Changed
 * fix: handle rate limit errors without an answer by @Pablo-Loyola-Tantaruna in https://github.com/drzero42/go-epicgames/pull/7
 * docs: record how long an access token lasts and how Epic refuses one past its expiry by @drzero42 in https://github.com/drzero42/go-epicgames/pull/38
