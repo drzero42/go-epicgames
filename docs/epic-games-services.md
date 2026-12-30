@@ -233,8 +233,17 @@ wrong code and for a wrong refresh token alike, and `error_description`, the sam
 - `errors.com.epicgames.account.auth_token.invalid_refresh_token`: the refresh token is spent,
   expired or revoked. The player must sign in again. A made-up refresh token gets it with status
   400 and numeric code 18036, and a message ending "Reason: INVALID_FORMAT".
-  [validated 2026-12-27] The status and reason for a token that was once good are [not yet
-  known](#not-yet-known).
+  [validated 2026-12-27] A refresh token that was once good gets the same status and codes
+  after the player has signed out everywhere on Epic's site, with a message ending "Reason:
+  TOKEN_NOT_FOUND". It was so for the refresh token of a sign-in that had passed the check two
+  minutes before, and for one of an older session whose access tokens had already ended. The
+  message names the token by a 32-character id, not by the token itself, and `messageVars`
+  holds that id and the reason. [validated 2026-12-30] What a refresh token past its 365 days
+  gets has not been seen.
+
+  Signing out everywhere ends access tokens too: the access token of the sign-in that had just
+  passed the check was refused by it afterwards, as [an access token past its
+  time](#an-access-token-epic-no-longer-accepts) is. [validated 2026-12-30]
 - `errors.com.epicgames.oauth.corrective_action_required`: Epic wants the player to do something
   first, such as accept a new EULA or privacy policy, on Epic's own site. The sign-in is not
   dead; it is refused until they have.
@@ -1225,9 +1234,6 @@ What is still open, by what it would take to settle it.
 
 **The player.** These need the player to do something at Epic first:
 
-- **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good:
-  the player signs out everywhere, and the stored sign-in is then offered. Whether an expired
-  token looks the same as a revoked one needs a refresh token left for its 365 days.
 - **Getting an authorization code.** The address was used by hand, in a browser, and gave
   working codes; the prototype has not seen its answer, nor how long a code lasts.
 - **The wishlist.** What `order` and `isFirstTime` hold when they are not null, and what makes
