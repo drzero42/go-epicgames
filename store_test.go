@@ -943,6 +943,38 @@ func TestALongMessageFromTheStoreIsCutInTheErrorText(t *testing.T) {
 	}
 }
 
+func TestAStoreCallRefusedTheAccessTokenIsUnauthorized(t *testing.T) {
+	const refused = `{"message":"WishlistQuery/wishlistItems: Request failed with status code 401","locations":[{"line":3,"column":5}],` +
+		`"correlationId":"c","serviceResponse":"{\"message\":\"Something went wrong.\",` +
+		`\"errorCode\":\"errors.com.epicgames.common.authentication.token_verification_failed\",\"numericErrorCode\":1031}",` +
+		`"stack":null,"path":["Wishlist","wishlistItems"],"status":401}`
+	tests := []struct {
+		name   string
+		errors string
+		want   Sentinel
+	}{
+		{"the entry has status 401", refused, ErrUnauthorized},
+		{"the statuses are mixed", refused + `,{"message":"socket hang up","path":["Wishlist"],"status":500}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := store(t, func(query string, v map[string]any) (int, string) {
+				return http.StatusOK, `{"errors":[` + tt.errors + `],"data":{"Wishlist":{"wishlistItems":null}}}`
+			})
+			items, err := c.Wishlist(context.Background(), testSignIn(), WishlistParams{})
+			checkKind(t, err, tt.want)
+			var e *Error
+			if !errors.As(err, &e) || e.GraphQL[0].Status != http.StatusUnauthorized ||
+				!strings.Contains(e.GraphQL[0].ServiceResponse, "token_verification_failed") {
+				t.Errorf("err = %v, want Epic's entry with its status and service response", err)
+			}
+			if len(items) != 0 {
+				t.Errorf("got %+v, want nothing", items)
+			}
+		})
+	}
+}
+
 func TestStoreLibrary(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
 		record := func(i int, extra string) string {
